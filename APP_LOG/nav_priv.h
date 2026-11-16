@@ -2,6 +2,7 @@
 #define __NAV_PRIV_H
 
 #include "nav.h"
+#include "nav_path.h"
 #include "chassis_drive.h"
 #include "auxiliary.h"
 #include "vision.h"
@@ -58,6 +59,19 @@ typedef struct {
 	//启停区（现场抽签，1 或 2）
 	uint8_t			startSel;		//抽签选定的启停区号
 
+	//路径跳转（NAV_SEG_HOP）：一段 = 图上一条节点序列
+	uint8_t			curNode;		//车当前所在节点：段结束时记账，是下一段找路的起点
+	float			yaw0;			//世界 +X 在里程计航向里的读数（nav_Begin 时记），用于世界方向与机头对位
+	uint8_t			hopPath[NAV_PATH_NODE_MAX];	//本段节点序列（含首尾）
+	uint8_t			hopLen;			//序列节点数；0 = 找路失败
+	uint8_t			hopIdx;			//当前边的起点在 hopPath 中的下标
+	uint8_t			hopPhase;		//0 = 逐边平移；1 = 段末转到到达方向
+	uint8_t			hopTarget;		//目标节点（段值低字节）
+	uint8_t			hopDir;			//到达方向 NAV_DIR_*（段值高字节）
+	uint16_t		hopBlocked;		//堵边位图：bit i = 第 i 条边不可走（遇障换路时置位）
+	int32_t			hopBackMM;		//本次退回还要走的距离(mm)：遇障时等于已走投影
+	uint8_t			hopBlockEdge;	//遇障要标堵的边号；NAV_EDGE_NONE = 未取到
+
 	//装载段
 	uint8_t			loadGroup;		//本轮装载读哪一组颜色：NAV_TASK_G_ORDER1 / ORDER2
 
@@ -86,9 +100,11 @@ uint8_t nav_TryTimeout(uint32_t tryMs, uint8_t retryMax);	//单次尝试超时�
 void    nav_SegStart(void);				//开始当前航段：记录起点、推出目标航向
 uint8_t nav_SegStep(void);				//执行当前航段，完成时返回 1
 uint8_t nav_IsRingFamily(uint8_t type);	//本段是否属"目标区取放"族（位号跨段保持）
+uint8_t nav_HeadingIdx(void);			//当前机头的世界方向号（NAV_DIR_*）
 
 //nav_seg.c
 uint8_t nav_MotionStep(void);			//平移 / 横移段到位判据与速度给定
+uint8_t nav_HopStep(void);				//路径跳转段：逐边平移 + 段末转向
 uint8_t nav_AlignStep(void);			//对准段：单次时限 + 超时重试
 uint8_t nav_LoadStep(void);				//装载段：等色 → 对准 → 复查 → 抓取
 uint8_t nav_GripStep(uint8_t slot, uint8_t mode);	//取放段：搬一件

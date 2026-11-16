@@ -1,5 +1,6 @@
 #include "nav_priv.h"
 #include "nav_map.h"
+#include "nav_path.h"
 #include <math.h>
 
 //编排层（任务层）：航段调度与对外入口
@@ -36,6 +37,12 @@ void nav_SkipSeg(void)
 	s_nav.gripStarted = 0u;
 
 	s_nav.skip++;
+
+	//本段是路径跳转：车停在半路，按"已到达目标节点"记账，后续段才有确定的找路起点
+	if (s_nav.map[s_nav.seg].type == (uint8_t)NAV_SEG_HOP)
+	{
+		s_nav.curNode = (uint8_t)((uint16_t)s_nav.map[s_nav.seg].value & 0xFFu);
+	}
 
 	s_nav.seg++;
 
@@ -98,6 +105,19 @@ uint8_t nav_IsRingFamily(uint8_t type)
 }
 
 /**
+ * @brief  当前机头的世界方向编号
+ * @retval 0~3（NAV_DIR_PX / PY / NX / NY）
+ * @note   由本段起始航向与世界 +X 的夹角按 90° 四舍五入得到；航向只在转向后变化，段内可反复调用
+ * @author camelliahm
+ */
+uint8_t nav_HeadingIdx(void)
+{
+	int32_t k = (int32_t)floorf((s_nav.startYaw - s_nav.yaw0) / 90.0f + 0.5f);
+
+	return (uint8_t)(k & 3);
+}
+
+/**
  * @brief  开始当前航段：记录起点、推出目标航向、清速度、复位本段重试与判据
  * @note   目标航向以"进入本段时的连续航向"为基准，故里程计的绝对漂移不会累积到路线里；
  *         平移段把目标航向锁在当前航向，顺带得到跑偏抑制
@@ -109,7 +129,6 @@ void nav_SegStart(void)
 	uint32_t now = xTaskGetTickCount();
 	float offset = 0.0f;
 	uint8_t ring = 0u;
-	int32_t dockY = 0;
 
 	if (seg->type == NAV_SEG_TURN)
 	{
@@ -189,14 +208,22 @@ void nav_SegStart(void)
 						* (int32_t)NAV_MAP_RING_STEP_MM;
 		s_nav.ringAt  = (uint8_t)NAV_MAP_RING_DOCK_NUM;
 	}
-	else if (seg->type == NAV_SEG_DOCK)
+	else if (seg->type == NAV_SEG_HOP)
 	{
-		//起点由现场抽签决定，位移只能在运行时折算
-		dockY = (s_nav.startSel == 2u) ? (int32_t)NAV_MAP_DOCK_START2_Y
-									   : (int32_t)NAV_MAP_DOCK_START1_Y;
-		s_nav.segDisp = (seg->value == NAV_DOCK_TO_QR)
-						? (dockY - (int32_t)NAV_MAP_DOCK_QR_Y)		//起点 → 读码列
-						: ((int32_t)NAV_MAP_DOCK_MAT_Y - dockY);	//原料区行 → 起点
+		//去哪个节点、到那朝哪都写在段值里；从上一段记账的节点出发，路线由找路算
+		s_nav.hopTarget = (uint8_t)((uint16_t)seg->value & 0xFFu);
+		s_nav.hopDir    = (uint8_t)(((uint16_t)seg->value >> 8) & 0x03u);
+		s_nav.hopIdx    = 0u;
+		s_nav.hopPhase  = 0u;
+		s_nav.hopLen    = nav_PathFind(s_nav.curNode, s_nav.hopTarget, s_nav.hopBlocked,
+									   nav_HeadingIdx(), s_nav.hopPath,
+									   (uint8_t)NAV_PATH_NODE_MAX);
+
+		if (s_nav.hopLen == 0u)
+		{
+			nav_SkipSeg();		//图上不通：本段逻辑失败，跳过续走
+			return;
+		}
 	}
 
 	//目标航向与 odomYawCont 同在连续域，姿态环可直接相减
@@ -275,8 +302,10 @@ uint8_t nav_SegStep(void)
 	case NAV_SEG_RING:
 	case NAV_SEG_STACK:
 	case NAV_SEG_RING_BASE:
-	case NAV_SEG_DOCK:
 		return nav_MotionStep();
+
+	case NAV_SEG_HOP:
+		return nav_HopStep();
 	}
 }
 
@@ -303,6 +332,15 @@ static void nav_Begin(void)
 
 	//航向基准取当前连续航向，故从任意位置启动都不会引入绝对角误差
 	s_nav.state = NAV_RUN;
+
+	//起点固定为抽签启停区（图上的 S 节点）；世界 +X 与里程计航向的对位也在此确立
+	s_nav.curNode    = NAV_NODE_S;
+	s_nav.yaw0       = chassisDrive.odomYawCont;
+	s_nav.hopBlocked = 0u;
+	s_nav.hopLen     = 0u;
+	s_nav.hopBackMM  = 0;
+	s_nav.hopBlockEdge = NAV_EDGE_NONE;
+
 	nav_SegStart();
 }
 
@@ -341,6 +379,18 @@ void nav_Init(void)
 	s_nav.segDisp     = 0;
 	s_nav.ringAt      = (uint8_t)NAV_MAP_RING_DOCK_NUM;
 	s_nav.startSel    = 1u;
+	nav_PathSetStart(s_nav.startSel);
+
+	s_nav.curNode    = NAV_NODE_S;
+	s_nav.yaw0       = 0.0f;
+	s_nav.hopLen     = 0u;
+	s_nav.hopIdx     = 0u;
+	s_nav.hopPhase   = 0u;
+	s_nav.hopTarget  = NAV_NODE_S;
+	s_nav.hopDir     = (uint8_t)NAV_DIR_PX;
+	s_nav.hopBlocked = 0u;
+	s_nav.hopBackMM  = 0;
+	s_nav.hopBlockEdge = NAV_EDGE_NONE;
 	s_nav.loadGroup   = (uint8_t)NAV_TASK_G_ORDER1;
 
 	for (i = 0u; i < (uint8_t)NAV_TASK_GROUP_NUM; i++)
@@ -373,6 +423,7 @@ void nav_SetStart(uint8_t sel)
 	if ((sel == 1u) || (sel == 2u))
 	{
 		s_nav.startSel = sel;
+		nav_PathSetStart(sel);		//图的 S 节点与起点边随之改写，找路才与抽签一致
 	}
 }
 

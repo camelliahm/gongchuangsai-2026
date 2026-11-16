@@ -17,6 +17,7 @@ typedef enum {
 	NAV_NODE_BUF,		//暂存区停靠点
 	NAV_NODE_LT,		//左上角：原料区行与暂存区列的交点
 	NAV_NODE_CROSS,		//十字中心
+	NAV_NODE_S,			//起点 / 终点：坐标与第 13 条边由 nav_PathSetStart() 按抽签结果填
 	NAV_NODE_NUM		//节点数
 } NavNode_t;
 
@@ -28,7 +29,7 @@ typedef enum {
 #define NAV_DIR_NUM	(4u)	//方向数
 
 /*---- 参数 ----*/
-#define NAV_PATH_NODE_MAX	(9u)		//路径节点上限：最短路无重复节点，故等于节点数
+#define NAV_PATH_NODE_MAX	(10u)		//路径节点上限：最短路无重复节点，故等于节点数
 #define NAV_PATH_W90_MM		(5700u)		//一次 90° 转向的等效里程(mm)：19 s × 300 mm/s
 #define NAV_PATH_W180_MM	(7200u)		//一次 180° 转向的等效里程(mm)：24 s × 300 mm/s
 #define NAV_COST_INF		(0xFFFFFFFFu)	//代价无穷
@@ -41,6 +42,10 @@ typedef struct {
 	uint8_t  dir;	//由 A 指向 B 的世界方向 NAV_DIR_*
 	uint16_t len;	//边长(mm)
 } NavEdge_t;
+
+//按抽签结果装订 S 节点：sel = 1 连右上角、2 连右下角；其他值忽略
+//⚠ 必须在找路前调用；S 的坐标与第 13 条边的端点/边长都在这里改写
+void nav_PathSetStart(uint8_t sel);
 
 //节点坐标（场地坐标系，mm）；节点号越界时返回 0
 int16_t nav_PathNodeX(uint8_t node);

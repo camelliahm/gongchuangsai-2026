@@ -42,6 +42,7 @@ void vision_Init(void)
 	visionSlot.obstFresh    = 0u;
 	visionSlot.count        = 0u;
 	visionSlot.obst[0].x    = 0;
+	visionSlot.obst[0].y    = 0u;
 	visionSlot.taskFresh    = 0u;
 	visionSlot.task.len     = 0u;
 	visionSlot.task.code[0] = '\0';
@@ -249,8 +250,7 @@ static void vision_OnTask(const uint8_t *data, uint8_t len)
 /**
  * @brief  把一帧避障数据存入槽位
  * @param  data 数据内容起始  len 数据内容长度
- * @note   视觉只报横向偏移，收到本帧即代表障碍存在；纵向距离由视觉侧不提供，
- *         避障层靠"帧超时"判断障碍消失
+ * @note   横向偏移给让行、纵向距离给"剩余距离"判断；障碍消失靠帧超时，故视觉须持续发帧
  * @author camelliahm
  */
 static void vision_OnObst(const uint8_t *data, uint8_t len)
@@ -261,8 +261,9 @@ static void vision_OnObst(const uint8_t *data, uint8_t len)
 		return;
 	}
 
-	//单帧单条：横向偏移 int16 小端，正 = 障碍在车前方偏左
+	//单帧单条：横向偏移 int16 + 纵向距离 uint16，均小端、单位 cm
 	visionSlot.obst[0].x = (int16_t)((uint16_t)data[0] | ((uint16_t)data[1] << 8));
+	visionSlot.obst[0].y = (uint16_t)((uint16_t)data[2] | ((uint16_t)data[3] << 8));
 	visionSlot.count     = 1u;
 	visionSlot.obstFresh = 1u;
 }

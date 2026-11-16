@@ -21,8 +21,13 @@ typedef enum {
 	NAV_SEG_STACK,		//步进到码垛位：value = 第二批件序号(0~2)，位置取第一批同色物料所在位
 	NAV_SEG_STACKED,	//单次码垛卸载：动作同 NAV_SEG_UNLOAD，放置高度抬一个料高，value = 槽位(1~3)
 	NAV_SEG_RING_BASE,	//回入口基准位：沿机头方向退回 NAV_MAP_RING_DOCK_NUM 号位，value 忽略
-	NAV_SEG_DOCK,		//启停区横移：位移按抽签起点在运行时折算，value = 角色（见 NAV_DOCK_*）
+	NAV_SEG_HOP,		//去某节点：value = NAV_HOP(节点号, 到达方向)，怎么走由 nav_PathFind() 运行时算
 } NavSegType_t;
+
+/*---- 路径跳转段（NAV_SEG_HOP）----*/
+#define NAV_HOP(node, dir)	((int16_t)((uint16_t)(node) | ((uint16_t)(dir) << 8)))	//段值：低字节 = 目标节点，高字节 = 到达方向(NAV_DIR_*)
+#define NAV_HOP_TIMEOUT_MS	(60000u)	//跳转段超时(ms)：须覆盖多段走廊平移与末尾一次转向
+#define NAV_AVOID_MARGIN_MM	(200)		//遇障余量(mm)：车半长 150 + 障碍半径 25 + 安全距离，整定项
 
 //航段：位移/转角用 value + 符号表达，speed 只对平移段有效
 //⚠ value 的语义随 type 变：位移 / 转角 / 时长 / 槽位 / 组号×10+件序号 / 件序号

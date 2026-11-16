@@ -1,4 +1,5 @@
 #include "nav_priv.h"
+#include "avoid.h"
 #include <math.h>
 
 //编排层航段实现：平移 / 横移到位判据、对准段、装载段、取放段
@@ -69,6 +70,223 @@ uint8_t nav_MotionStep(void)
 	{
 		chassis.vx = v;
 		chassis.vy = 0;
+	}
+
+	return 0u;
+}
+
+/**
+ * @brief  进入本段的到达转向：把目标航向设成"世界到达方向"，并清零平移速度
+ * @note   目标角取离当前连续航向最近的等价角，避免把 360° 的倍数差当成转向误差
+ * @author camelliahm
+ */
+static void nav_HopTurnStart(void)
+{
+	float desired = s_nav.yaw0 + (float)s_nav.hopDir * 90.0f;
+
+	s_nav.targetYaw   = chassisDrive.odomYawCont + nav_WrapDeg(desired - chassisDrive.odomYawCont);
+	chassis.yawTarget = s_nav.targetYaw;
+	s_nav.hopPhase    = 1u;
+	s_nav.hold        = 0u;
+	chassis.vx        = 0;
+	chassis.vy        = 0;
+}
+
+/**
+ * @brief  路径跳转段：按找路得到的节点序列逐边平移，走完再转到到达方向
+ * @retval 1 = 本段完成；0 = 进行中或已跳过
+ * @note   平移期间机头保持不变（全向底盘只平移），转向集中到段末一次；
+ *         每条边走完把位移基准挪到当前点，故单条边的误差不跨边累积。
+ *         遇到障碍且本边"走不完"时，先反向退回本边起点，标堵该边后重新找路
+ * @author camelliahm
+ */
+uint8_t nav_HopStep(void)
+{
+	const NavSeg_t *seg = &s_nav.map[s_nav.seg];
+	float rad;
+	float dx;
+	float dy;
+	float projF;
+	float projR;
+	float proj;
+	float err;
+	int32_t dxw;
+	int32_t dyw;
+	int32_t len;
+	int32_t left;
+	int32_t d;
+	int16_t v;
+	uint8_t from;
+	uint8_t to;
+	uint8_t dirW;
+	uint8_t rel;
+	uint8_t k;
+
+	//到达转向阶段：只等姿态环收敛并保持，不再平移
+	if (s_nav.hopPhase != 0u)
+	{
+		chassis.vx = 0;
+		chassis.vy = 0;
+
+		err = chassisDrive.odomYawCont - s_nav.targetYaw;
+		if (err < 0.0f) { err = -err; }
+
+		if (err > NAV_TURN_WINDOW_DEG)
+		{
+			s_nav.hold = 0u;
+			return 0u;
+		}
+
+		s_nav.hold++;
+		if (s_nav.hold < NAV_TURN_HOLD_CNT)
+		{
+			return 0u;
+		}
+
+		s_nav.curNode = s_nav.hopTarget;	//本段走完：车已在目标节点上
+		return 1u;
+	}
+
+	//序列走完（或起点即终点）：转到达方向
+	if ((s_nav.hopIdx + 1u) >= s_nav.hopLen)
+	{
+		nav_HopTurnStart();
+		return 0u;
+	}
+
+	from = s_nav.hopPath[s_nav.hopIdx];
+	to   = s_nav.hopPath[s_nav.hopIdx + 1u];
+
+	//节点的坐标是正交布局，故一条边只沿一个轴：先定走向，再取该轴的长度
+	dxw = (int32_t)nav_PathNodeX(to) - (int32_t)nav_PathNodeX(from);
+	dyw = (int32_t)nav_PathNodeY(to) - (int32_t)nav_PathNodeY(from);
+
+	if (dxw != 0)
+	{
+		dirW = (dxw > 0) ? (uint8_t)NAV_DIR_PX : (uint8_t)NAV_DIR_NX;
+		len  = (dxw > 0) ? dxw : -dxw;
+	}
+	else
+	{
+		dirW = (dyw > 0) ? (uint8_t)NAV_DIR_PY : (uint8_t)NAV_DIR_NY;
+		len  = (dyw > 0) ? dyw : -dyw;
+	}
+
+	//把已走位移分解到车体系：projF 沿机头、projR 沿车体右向
+	rad   = s_nav.startYaw * NAV_DEG2RAD;
+	dx    = chassisDrive.odomX - s_nav.startX;
+	dy    = chassisDrive.odomY - s_nav.startY;
+	projF = dx * (-sinf(rad)) + dy * cosf(rad);
+	projR = dx * cosf(rad) + dy * sinf(rad);
+
+	//机头与世界方向之差是 90° 的整数倍，故这条边必落在车体的前 / 左 / 后 / 右
+	k   = (uint8_t)((int32_t)floorf((s_nav.startYaw - s_nav.yaw0) / 90.0f + 0.5f) & 3);
+	rel = (uint8_t)((dirW + (uint8_t)NAV_DIR_NUM - k) & (uint8_t)(NAV_DIR_NUM - 1u));
+
+	switch (rel)
+	{
+	case 1u:  proj = -projR; break;		//左
+	case 2u:  proj = -projF; break;		//后
+	case 3u:  proj =  projR; break;		//右
+	default:  proj =  projF; break;		//前
+	}
+
+	//遇障退回阶段：沿当前边反向退回起点；退完标堵并重找
+	if (s_nav.hopPhase == 2u)
+	{
+		left = s_nav.hopBackMM + (int32_t)proj;		//反向走时 proj 为负，加到 0 即回到起点
+
+		if (left <= 0)
+		{
+			if (s_nav.hopBlockEdge == NAV_EDGE_NONE)
+			{
+				nav_SkipSeg();		//查不到边号：不再反复退，按逻辑失败跳过
+				return 0u;
+			}
+
+			s_nav.hopBlocked |= (uint16_t)(1u << s_nav.hopBlockEdge);
+			s_nav.curNode     = from;
+			s_nav.startX      = chassisDrive.odomX;
+			s_nav.startY      = chassisDrive.odomY;
+			s_nav.hopIdx      = 0u;
+			s_nav.hopPhase    = 0u;
+			s_nav.hopLen      = nav_PathFind(from, s_nav.hopTarget, s_nav.hopBlocked,
+											 nav_HeadingIdx(), s_nav.hopPath,
+											 (uint8_t)NAV_PATH_NODE_MAX);
+
+			if (s_nav.hopLen == 0u)
+			{
+				nav_SkipSeg();		//所有通路都堵：本段跳过续走，不升级成 FAULT
+			}
+
+			return 0u;
+		}
+
+		v = (left <= (int32_t)NAV_DECEL_MM) ? (int16_t)NAV_DECEL_VEL : seg->speed;
+		if (v <= 0)
+		{
+			v = (int16_t)NAV_DECEL_VEL;
+		}
+
+		//反向驱动：把平移方向的符号取反
+		switch (rel)
+		{
+		case 1u:  chassis.vx = v;             chassis.vy = 0;             break;	//原左移 → 右移
+		case 2u:  chassis.vx = 0;             chassis.vy = v;             break;	//原后退 → 前进
+		case 3u:  chassis.vx = (int16_t)(-v); chassis.vy = 0;             break;	//原右移 → 左移
+		default:  chassis.vx = 0;             chassis.vy = (int16_t)(-v); break;	//原前进 → 后退
+		}
+
+		return 0u;
+	}
+
+	left = len - (int32_t)proj;
+	if (left <= 0)
+	{
+		//这条边走完：位移基准挪到当前点，再切下一条
+		s_nav.hopIdx++;
+		s_nav.startX = chassisDrive.odomX;
+		s_nav.startY = chassisDrive.odomY;
+		chassis.vx = 0;
+		chassis.vy = 0;
+		return 0u;
+	}
+
+	/* 遇障判据：把障碍位置投影到"本边方向"——边向前取纵向距离、向左取横向偏移，
+	 * 反向与向右相应取负；投影距离比"剩余里程 + 余量"小，说明这一边走不完 */
+	switch (rel)
+	{
+	case 1u:  d = (int32_t)avoid_OffsetMM();  break;	//左移：横向偏移即前进方向上的距离
+	case 2u:  d = -avoid_RemainMM();          break;	//后退：纵向取反
+	case 3u:  d = -(int32_t)avoid_OffsetMM(); break;	//右移：横向取反
+	default:  d = avoid_RemainMM();           break;	//前进：纵向距离
+	}
+
+	if ((avoid_Obst() == true) && (d > 0) && (d < (left + (int32_t)NAV_AVOID_MARGIN_MM)))
+	{
+		s_nav.hopBlockEdge = nav_PathEdgeOf(from, to);
+		s_nav.hopBackMM    = (proj > 0.0f) ? (int32_t)proj : 0;	//退回已走过的那一段
+		s_nav.startX       = chassisDrive.odomX;
+		s_nav.startY       = chassisDrive.odomY;
+		s_nav.hopPhase     = 2u;
+		chassis.vx         = 0;
+		chassis.vy         = 0;
+		return 0u;
+	}
+
+	//进入减速窗口后降速，减小过冲；到位判据仍按剩余距离
+	v = (left <= (int32_t)NAV_DECEL_MM) ? (int16_t)NAV_DECEL_VEL : seg->speed;
+	if (v <= 0)
+	{
+		v = (int16_t)NAV_DECEL_VEL;
+	}
+
+	switch (rel)
+	{
+	case 1u:  chassis.vx = (int16_t)(-v); chassis.vy = 0;              break;	//左移
+	case 2u:  chassis.vx = 0;             chassis.vy = (int16_t)(-v); break;	//后退
+	case 3u:  chassis.vx = v;             chassis.vy = 0;              break;	//右移
+	default:  chassis.vx = 0;             chassis.vy = v;              break;	//前进
 	}
 
 	return 0u;

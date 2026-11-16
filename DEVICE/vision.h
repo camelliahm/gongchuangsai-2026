@@ -51,17 +51,18 @@ const Vision1Slot_t *vision1_GetSlot(void);
 
 /*---- 视觉模块 2（USART3）：避障 + 任务码 --------------------------*/
 
-#define VISION_ID_OBST			(0xF3u)		//功能码：避障信息（障碍物横向偏移）
+#define VISION_ID_OBST			(0xF3u)		//功能码：避障信息（横向偏移 + 纵向距离）
 #define VISION_ID_TASK			(0xF4u)		//功能码：任务码（二维码），数据为 ASCII 原文
-#define VISION_OBST_DATA_LEN	(2u)		//0xF3 的 DATA 固定长度：横向偏移 int16，多字节小端
+#define VISION_OBST_DATA_LEN	(4u)		//0xF3 的 DATA 固定长度：横向偏移 int16 + 纵向距离 uint16，单位 cm，多字节小端
 #define VISION_OBST_MAX			(8u)		//障碍物条数上限（帧格式预留，当前单条）
 #define VISION_TASK_CODE_MAX	(16u)		//任务码 ASCII 原文上限；当前 4 组共 12 位
 #define VISION_RANGE_MM			(500)		//有效识别距离(mm)，实测 50 cm；0 = 未知（哨兵）
 
-/* 障碍物：φ50×100mm 黑色圆柱，视觉只给横向偏移，不含纵向距离 ——
- * 收到本帧即代表"障碍已进入警戒区"，MCU 据此减速让行；超时收不到即视为障碍消失 */
+/* 障碍物：φ50×100mm 黑色圆柱；横向偏移用于让行，纵向距离用于判断"这条边走不走得完"。
+ * 收到本帧即代表障碍已进入视距；超时收不到即视为障碍消失 */
 typedef struct {
-	int16_t x;				//障碍横向偏移(cm)：正 = 障碍在车前方偏左，负 = 偏右
+	int16_t  x;				//障碍横向偏移(cm)：正 = 障碍在车前方偏左，负 = 偏右
+	uint16_t y;				//车头到障碍的纵向距离(cm)：0 = 未知，不可据此放行
 } VisionObst_t;
 
 //任务码（二维码）：视觉模块 2 原样上报的数字串，如 "156123516231"（4 组各 3 位）

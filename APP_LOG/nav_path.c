@@ -3,7 +3,7 @@
 #include <stddef.h>
 
 //可行驶图：节点坐标 + 边表 + 带转向代价的最短路
-//图的规模是给定的（9 节点 12 边），故不用堆、不建邻接表，直接遍历，5 ms 周期内跑完
+//图的规模是给定的（10 节点 13 边），故不用堆、不建邻接表，直接遍历，5 ms 周期内跑完
 
 /*---- 内部宏 ----------------------------------------*/
 #define NAV_ST_NUM		(NAV_NODE_NUM * NAV_DIR_NUM)	//状态数 = 节点 × 进入方向
@@ -12,7 +12,8 @@
 /*---- 图（纯数据）----------------------------------------*/
 
 //节点坐标：一律取 nav_map.h 的常量，图纸与代码不会各说一套
-static const int16_t s_nodeX[NAV_NODE_NUM] = {
+//S 是抽签起点，坐标与第 13 条边由 nav_PathSetStart() 改写，故本条表不是 const
+static int16_t s_nodeX[NAV_NODE_NUM] = {
 	NAV_MAP_DOCK_MAT_X,		//NAV_NODE_MAT
 	NAV_MAP_DOCK_QR_X,		//NAV_NODE_RT
 	NAV_MAP_DOCK_QR_X,		//NAV_NODE_QR
@@ -22,9 +23,10 @@ static const int16_t s_nodeX[NAV_NODE_NUM] = {
 	NAV_MAP_DOCK_BUF_X,		//NAV_NODE_BUF
 	NAV_MAP_DOCK_BUF_X,		//NAV_NODE_LT
 	NAV_MAP_CROSS_X,		//NAV_NODE_CROSS
+	NAV_MAP_DOCK_START1_X,	//NAV_NODE_S
 };
 
-static const int16_t s_nodeY[NAV_NODE_NUM] = {
+static int16_t s_nodeY[NAV_NODE_NUM] = {
 	NAV_MAP_DOCK_MAT_Y,		//NAV_NODE_MAT
 	NAV_MAP_DOCK_MAT_Y,		//NAV_NODE_RT
 	NAV_MAP_DOCK_QR_Y,		//NAV_NODE_QR
@@ -34,10 +36,12 @@ static const int16_t s_nodeY[NAV_NODE_NUM] = {
 	NAV_MAP_DOCK_BUF_Y,		//NAV_NODE_BUF
 	NAV_MAP_DOCK_MAT_Y,		//NAV_NODE_LT
 	NAV_MAP_CROSS_Y,		//NAV_NODE_CROSS
+	NAV_MAP_DOCK_START1_Y,	//NAV_NODE_S
 };
 
-//边表：外环 8 条 + 十字 4 条，覆盖全部可行驶走廊
-static const NavEdge_t s_edge[] = {
+//边表：外环 8 条 + 十字 4 条 + 起点 1 条，覆盖全部可行驶走廊
+//第 13 条（S—RT / S—RB）随抽签改写，故边表不是 const
+static NavEdge_t s_edge[] = {
 	{ NAV_NODE_MAT,   NAV_NODE_RT,    NAV_DIR_PX, (uint16_t)(NAV_MAP_DOCK_QR_X  - NAV_MAP_DOCK_MAT_X)  },	//00 原料区行东段
 	{ NAV_NODE_RT,    NAV_NODE_QR,    NAV_DIR_NY, (uint16_t)(NAV_MAP_DOCK_MAT_Y - NAV_MAP_DOCK_QR_Y)   },	//01 二维码列上段
 	{ NAV_NODE_QR,    NAV_NODE_RB,    NAV_DIR_NY, (uint16_t)(NAV_MAP_DOCK_QR_Y  - NAV_MAP_DOCK_ROU_Y)  },	//02 二维码列下段
@@ -50,9 +54,11 @@ static const NavEdge_t s_edge[] = {
 	{ NAV_NODE_CROSS, NAV_NODE_ROU,   NAV_DIR_NY, (uint16_t)(NAV_MAP_CROSS_Y    - NAV_MAP_DOCK_ROU_Y)  },	//09 十字竖线南段
 	{ NAV_NODE_CROSS, NAV_NODE_BUF,   NAV_DIR_NX, (uint16_t)(NAV_MAP_CROSS_X    - NAV_MAP_DOCK_BUF_X)  },	//10 十字横线西段
 	{ NAV_NODE_CROSS, NAV_NODE_QR,    NAV_DIR_PX, (uint16_t)(NAV_MAP_DOCK_QR_X  - NAV_MAP_CROSS_X)     },	//11 十字横线东段
+	{ NAV_NODE_S,     NAV_NODE_RT,    NAV_DIR_NY, (uint16_t)(NAV_MAP_DOCK_START1_Y - NAV_MAP_DOCK_MAT_Y) },	//12 起点列上段（抽签 = 1）
 };
 
 #define NAV_EDGE_NUM	((uint8_t)(sizeof(s_edge) / sizeof(s_edge[0])))	//边数
+#define NAV_EDGE_START	((uint8_t)(NAV_EDGE_NUM - 1u))					//起点边（S—RT / S—RB）的下标
 
 /*---- 运行期缓冲（找路时复用，单线程调用）----------------------------------------*/
 static uint32_t s_cost[NAV_ST_NUM];			//各状态的最优代价（里程 + 转向等效里程）
@@ -104,6 +110,35 @@ uint8_t nav_PathEdgeNum(void)
 const NavEdge_t *nav_PathEdge(uint8_t idx)
 {
 	return (idx < NAV_EDGE_NUM) ? &s_edge[idx] : NULL;
+}
+
+/**
+ * @brief  按抽签结果装订 S 节点与第 13 条边
+ * @param  sel 1 = 启停区 1（S 连右上角），2 = 启停区 2（S 连右下角）；其他值忽略
+ * @note   只改 S 的坐标与起点边的端点 / 方向 / 边长，其余 12 条边不动；
+ *         找路前必须调用，否则 S 停在默认的启停区 1 位置
+ * @author camelliahm
+ */
+void nav_PathSetStart(uint8_t sel)
+{
+	if (sel == 2u)
+	{
+		s_nodeX[NAV_NODE_S]        = NAV_MAP_DOCK_START1_X;
+		s_nodeY[NAV_NODE_S]        = NAV_MAP_DOCK_START2_Y;
+		s_edge[NAV_EDGE_START].a   = NAV_NODE_S;
+		s_edge[NAV_EDGE_START].b   = NAV_NODE_RB;
+		s_edge[NAV_EDGE_START].dir = NAV_DIR_PY;
+		s_edge[NAV_EDGE_START].len = (uint16_t)(NAV_MAP_DOCK_ROU_Y - NAV_MAP_DOCK_START2_Y);
+	}
+	else if (sel == 1u)
+	{
+		s_nodeX[NAV_NODE_S]        = NAV_MAP_DOCK_START1_X;
+		s_nodeY[NAV_NODE_S]        = NAV_MAP_DOCK_START1_Y;
+		s_edge[NAV_EDGE_START].a   = NAV_NODE_S;
+		s_edge[NAV_EDGE_START].b   = NAV_NODE_RT;
+		s_edge[NAV_EDGE_START].dir = NAV_DIR_NY;
+		s_edge[NAV_EDGE_START].len = (uint16_t)(NAV_MAP_DOCK_START1_Y - NAV_MAP_DOCK_MAT_Y);
+	}
 }
 
 /**
