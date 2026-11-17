@@ -2,6 +2,7 @@
 #define __NAV_H
 
 #include "contract.h"
+#include "dbg_uart.h"
 
 //编排层（任务层）：航段序列 → 逐周期底盘速度与目标航向；nav_Step() 须在 RUNNING 闸门之前调用
 
@@ -56,6 +57,13 @@ typedef enum {
 #define NAV_DECEL_VEL		(120)		//降速后的速度(mm/s)
 #define NAV_SEG_TIMEOUT_MS	(20000u)	//平移/停留段的默认超时；转向段应显式给 timeout
 #define NAV_TURN_TIMEOUT_MS	(40000u)	//转向段建议超时（姿态环收敛慢，180° 约需 24s）
+
+/*---- 调试测试表（仅 UART4 调试通道用）----*/
+#ifndef NAV_TEST_PLAN
+#define NAV_TEST_PLAN		(0)			//1 = 编译底盘动作表与找路表，nav_LoadTest() 才有效
+#endif
+#define NAV_TEST_CHASSIS	(1u)		//测试表号：底盘动作（前进 / 转向 / 横移 / 停留）
+#define NAV_TEST_PATH		(2u)		//测试表号：只走 HOP，验证找路与障碍记忆
 
 /*---- 对准段（NAV_SEG_ALIGN）：⚠ 除窗口外全为占位值，待实测 ----*/
 #define NAV_ALIGN_TOL_MM		(10)		//对准到位窗口(mm)：前后 / 左右同时进入才算居中
@@ -154,5 +162,19 @@ uint8_t nav_GetTaskCode(char *buf, uint8_t max);
 //姿态环给定：平移段锁"进入本段时的航向"，转向段推到目标航向
 //驱动层经黑板 chassis.yawTarget 读取；本函数仅供观察调试
 float nav_GetTargetYaw(void);
+
+/*---- 诊断 / 调试读接口（随 UART4 调试通道一起编译）----*/
+#if DBG_UART
+void    nav_GetWorldPos(int16_t *x, int16_t *y);	//车心场地坐标(mm)；指针可为空
+int16_t nav_GetWorldYaw10(void);	//车头相对场地航向(0.1°，-1800~1800)
+uint8_t nav_GetObstNum(void);		//已记忆的障碍点数
+bool    nav_GetObst(uint8_t idx, int16_t *x, int16_t *y);	//第 idx 个障碍点的场地坐标
+uint16_t nav_GetBlocked(void);		//堵边位图：bit i = 第 i 条边不可走
+void    nav_ClearObst(void);		//清障碍记忆与堵边位图
+
+/*---- 地图装订（调试通道换表用）----*/
+bool nav_LoadDefault(void);			//装订正式路线表
+bool nav_LoadTest(uint8_t plan);	//装订测试表：NAV_TEST_CHASSIS / NAV_TEST_PATH
+#endif
 
 #endif

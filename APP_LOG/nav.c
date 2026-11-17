@@ -131,6 +131,43 @@ static void nav_OdomToWorld(float *wx, float *wy)
 }
 
 /**
+ * @brief  读车心的场地坐标（mm）
+ * @param  x 输出：场地 X；y 输出：场地 Y（均允许空指针）
+ * @note   未启动导航时航向基准为 0，坐标按 S 节点起算
+ * @author camelliahm
+ */
+#if DBG_UART
+void nav_GetWorldPos(int16_t *x, int16_t *y)
+{
+	float wx;
+	float wy;
+
+	nav_OdomToWorld(&wx, &wy);
+
+	if (x != NULL)
+	{
+		*x = (int16_t)wx;
+	}
+
+	if (y != NULL)
+	{
+		*y = (int16_t)wy;
+	}
+}
+
+/**
+ * @brief  读车头相对场地的航向
+ * @retval 0.1 度，折到 [-1800, 1800]，正 = 逆时针
+ * @note   取里程计连续航向减去启动基准，不受 ±180 跳变影响
+ * @author camelliahm
+ */
+int16_t nav_GetWorldYaw10(void)
+{
+	return (int16_t)(nav_WrapDeg(chassisDrive.odomYawCont - s_nav.yaw0) * 10.0f);
+}
+#endif
+
+/**
  * @brief  把当前视觉帧记成场地坐标的障碍点（每拍调用）
  * @note   视觉在转向 / 作业段也一直有读数，但只有 HOP 平移段会用它标堵；
  *         这里先留档，后面找路时按"点压在边上"直接绕开，避免开过去再认一遍。
@@ -544,6 +581,45 @@ void nav_Init(void)
 	s_nav.codeLen = 0u;
 	s_nav.code[0] = '\0';
 }
+
+/**
+ * @brief  装订正式路线表
+ * @retval true = 已装订
+ * @note   只换地图，不改导航状态；调用方负责 nav_Reset()
+ * @author camelliahm
+ */
+#if DBG_UART
+bool nav_LoadDefault(void)
+{
+	return nav_Load(s_defaultMap, NAV_DEFAULT_NUM);
+}
+
+/**
+ * @brief  装订调试测试表
+ * @param  plan NAV_TEST_CHASSIS 或 NAV_TEST_PATH
+ * @retval true = 已装订；false = 未编译测试表或表号非法
+ * @note   测试表由 NAV_TEST_PLAN 开关编译，默认 0 时一律返回 false
+ * @author camelliahm
+ */
+bool nav_LoadTest(uint8_t plan)
+{
+#if NAV_TEST_PLAN
+	if (plan == (uint8_t)NAV_TEST_CHASSIS)
+	{
+		return nav_Load(s_testChassisMap, NAV_TEST_CHASSIS_NUM);
+	}
+
+	if (plan == (uint8_t)NAV_TEST_PATH)
+	{
+		return nav_Load(s_testPathMap, NAV_TEST_PATH_NUM);
+	}
+#else
+	(void)plan;
+#endif
+
+	return false;
+}
+#endif
 
 /**
  * @brief  选择启停区（现场抽签结果）

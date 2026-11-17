@@ -94,4 +94,30 @@ static const NavSeg_t s_defaultMap[] = {	//地图
 
 #define NAV_DEFAULT_NUM		((uint16_t)(sizeof(s_defaultMap) / sizeof(s_defaultMap[0])))	//航段数
 
+/*---- 调试测试表（NAV_TEST_PLAN = 1 时编译，供 UART4 调试通道 #M0/#M1 装订）----*/
+#if NAV_TEST_PLAN
+/* 底盘动作表：验证里程计 / 转向 / 横移动作是否与指令同向（⚠ 麦轮参数未标定，量值仅示意） */
+static const NavSeg_t s_testChassisMap[] = {	//底盘动作表
+	{ NAV_SEG_FORWARD, 1000, 200, NAV_SEG_TIMEOUT_MS },				//前进 1000 mm
+	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
+	{ NAV_SEG_TURN,    NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地左转 90°
+	{ NAV_SEG_STRAFE,  500,  150, NAV_SEG_TIMEOUT_MS },				//右移 500 mm
+	{ NAV_SEG_TURN,    -NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地右转回正
+	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
+	{ NAV_SEG_END,     0,    0,   0 },								//终点
+};
+#define NAV_TEST_CHASSIS_NUM	((uint16_t)(sizeof(s_testChassisMap) / sizeof(s_testChassisMap[0])))	//底盘动作表段数
+
+/* 找路表：只走 HOP，验证走廊图 / 逐边转向 / 遇障退回重找 / 障碍记忆绕行 */
+static const NavSeg_t s_testPathMap[] = {	//找路表
+	{ NAV_SEG_HOP, NAV_HOP(NAV_NODE_QR, NAV_DIR_PX),  NAV_MAP_SPEED_LANE, NAV_HOP_TIMEOUT_MS },	//S → 读码点
+	{ NAV_SEG_HOP, NAV_HOP(NAV_NODE_MAT, NAV_DIR_NX), NAV_MAP_SPEED_LANE, NAV_HOP_TIMEOUT_MS },	//读码点 → 原料区
+	{ NAV_SEG_HOP, NAV_HOP(NAV_NODE_BUF, NAV_DIR_NY), NAV_MAP_SPEED_LANE, NAV_HOP_TIMEOUT_MS },	//原料区 → 暂存区
+	{ NAV_SEG_HOP, NAV_HOP(NAV_NODE_ROU, NAV_DIR_PX), NAV_MAP_SPEED_LANE, NAV_HOP_TIMEOUT_MS },	//暂存区 → 粗加工区
+	{ NAV_SEG_HOP, NAV_HOP(NAV_NODE_S, NAV_DIR_PX),   NAV_MAP_SPEED_LANE, NAV_HOP_TIMEOUT_MS },	//粗加工区 → 起点
+	{ NAV_SEG_END, 0, 0, 0 },																	//终点
+};
+#define NAV_TEST_PATH_NUM		((uint16_t)(sizeof(s_testPathMap) / sizeof(s_testPathMap[0])))		//找路表段数
+#endif
+
 #endif

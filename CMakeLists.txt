@@ -35,6 +35,7 @@ set(BSP_SOURCES
     "${PROJ_ROOT}/BSP/board.c"
     "${PROJ_ROOT}/BSP/can.c"
     "${PROJ_ROOT}/BSP/Emm_V5.c"
+    "${PROJ_ROOT}/BSP/dbg_uart.c"
 )
 
 set(CONTRACT_SOURCES

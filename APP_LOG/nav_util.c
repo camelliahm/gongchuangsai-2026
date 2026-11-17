@@ -147,3 +147,61 @@ float nav_GetTargetYaw(void)
 {
 	return s_nav.targetYaw;
 }
+
+/**
+ * @brief  读已记忆的障碍点数
+ * @author camelliahm
+ */
+#if DBG_UART
+uint8_t nav_GetObstNum(void)
+{
+	return s_nav.obstNum;
+}
+
+/**
+ * @brief  读第 idx 个障碍点的场地坐标
+ * @param  idx 障碍点下标  x/y 输出（允许空指针）
+ * @retval true = 下标有效
+ * @author camelliahm
+ */
+bool nav_GetObst(uint8_t idx, int16_t *x, int16_t *y)
+{
+	if (idx >= s_nav.obstNum)
+	{
+		return false;
+	}
+
+	if (x != NULL)
+	{
+		*x = s_nav.obstX[idx];
+	}
+
+	if (y != NULL)
+	{
+		*y = s_nav.obstY[idx];
+	}
+
+	return true;
+}
+
+/**
+ * @brief  读堵边位图
+ * @retval bit i = 第 i 条边不可走
+ * @author camelliahm
+ */
+uint16_t nav_GetBlocked(void)
+{
+	return s_nav.hopBlocked;
+}
+
+/**
+ * @brief  清障碍记忆与堵边位图
+ * @note   供调试通道清记忆；运行中清空会让已绕开的边重新可走
+ * @author camelliahm
+ */
+void nav_ClearObst(void)
+{
+	s_nav.obstNum    = 0u;
+	s_nav.hopBlocked = 0u;
+}
+#endif

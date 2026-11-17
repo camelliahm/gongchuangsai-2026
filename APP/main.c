@@ -9,6 +9,7 @@
 #include "nav.h"
 #include "bmi088.h"
 #include "imu_filter.h"
+#include "dbg_uart.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -86,6 +87,7 @@ static void ALL_Init(void)
 	board_init();                          // 硬件初始化（NVIC、时钟、GPIO、CAN）
 	servo_Init();                          // 三路舵机 PWM（TIM3 CH1~CH3）
 	input_Init();                          // 三条串口（USART1 / USART3 / USART2）+ 摁键 GPIO
+	dbg_uart_Init();                       // UART4 无线调试通道（DBG_UART=0 时为空宏）
 	vision_Init();                         // 视觉 1 / 2 帧槽位归零（须在 input_Init 之后）
 	screen_Init();                         // 串口屏上报槽位归零（USART2 硬件在 input_Init）
 	oled_Init();                           // OLED 状态屏（软件 I2C）

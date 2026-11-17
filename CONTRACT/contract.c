@@ -8,6 +8,7 @@
 #include "screen.h"
 #include "imu_filter.h"
 #include "can.h"
+#include "dbg_uart.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -25,6 +26,13 @@ __IO Chassis_t chassis;	//全局黑板：跨层共享的底盘状态
 
 //上屏节拍：屏指令是阻塞发送（115200 下最长约 6 ms），不能落在 5 ms 控制环上
 #define CHASSIS_UI_PERIOD_MS	(200u)	//STATE 任务的等待超时，兼作上屏刷新周期
+
+//调试通道打开时，STATE 任务按遥测周期醒（#R 可改），保证 10 Hz 及以上的帧率
+#if DBG_UART
+#define CHASSIS_STATE_WAIT_MS	(dbg_uart_WaitMs())
+#else
+#define CHASSIS_STATE_WAIT_MS	(CHASSIS_UI_PERIOD_MS)
+#endif
 
 //待上屏项：一个刷新周期只发一条，把连发的阻塞摊到多个周期
 #define UI_PEND_TASK			(1u << 0)	//任务码待上屏
@@ -435,6 +443,8 @@ static void contract_UiStep(void)
 	uint8_t           n;
 	uint8_t           i;
 
+	dbg_uart_Step();	//无线调试通道：命令解析 + 按周期发遥测（阻塞发送，故放本任务）
+
 	nav_GetStats(&st);
 	n = nav_GetTaskCode(code, (uint8_t)sizeof(code));
 
@@ -523,7 +533,7 @@ void contract_StateTask(void *pvParameters)
 
 	for (;;)
 	{
-		if (xQueueReceive(s_evtQueue, &msg, pdMS_TO_TICKS(CHASSIS_UI_PERIOD_MS)) == pdPASS)
+		if (xQueueReceive(s_evtQueue, &msg, pdMS_TO_TICKS(CHASSIS_STATE_WAIT_MS)) == pdPASS)
 		{
 			contract_Step(msg.ev, msg.param);
 		}
