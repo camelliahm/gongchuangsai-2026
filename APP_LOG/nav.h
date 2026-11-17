@@ -26,8 +26,9 @@ typedef enum {
 
 /*---- 路径跳转段（NAV_SEG_HOP）----*/
 #define NAV_HOP(node, dir)	((int16_t)((uint16_t)(node) | ((uint16_t)(dir) << 8)))	//段值：低字节 = 目标节点，高字节 = 到达方向(NAV_DIR_*)
-#define NAV_HOP_TIMEOUT_MS	(60000u)	//跳转段超时(ms)：须覆盖多段走廊平移与末尾一次转向
+#define NAV_HOP_TIMEOUT_MS	(120000u)	//跳转段超时(ms)：要容下多段走廊平移、逐边转向与一次遇障退回重找
 #define NAV_AVOID_MARGIN_MM	(200)		//遇障余量(mm)：车半长 150 + 障碍半径 25 + 安全距离，整定项
+#define NAV_AVOID_HALF_MM	(200)		//遇障横向半宽(mm)：走廊半宽，障碍偏离本边超过此值就不算挡这条边
 
 //航段：位移/转角用 value + 符号表达，speed 只对平移段有效
 //⚠ value 的语义随 type 变：位移 / 转角 / 时长 / 槽位 / 组号×10+件序号 / 件序号

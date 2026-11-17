@@ -38,12 +38,6 @@ void nav_SkipSeg(void)
 
 	s_nav.skip++;
 
-	//本段是路径跳转：车停在半路，按"已到达目标节点"记账，后续段才有确定的找路起点
-	if (s_nav.map[s_nav.seg].type == (uint8_t)NAV_SEG_HOP)
-	{
-		s_nav.curNode = (uint8_t)((uint16_t)s_nav.map[s_nav.seg].value & 0xFFu);
-	}
-
 	s_nav.seg++;
 
 	//走到终点：正常收尾（与 nav_Step() 的正常完成路径一致）
@@ -221,7 +215,7 @@ void nav_SegStart(void)
 
 		if (s_nav.hopLen == 0u)
 		{
-			nav_SkipSeg();		//图上不通：本段逻辑失败，跳过续走
+			nav_Abort();		//图上不通：停车（继续走会按错误起点展开后续段）
 			return;
 		}
 	}
@@ -505,6 +499,13 @@ void nav_Step(void)
 
 	if ((xTaskGetTickCount() - s_nav.segTick) > pdMS_TO_TICKS(tmo))
 	{
+		//路径跳转段超时：车停在走廊中间，继续按目标节点展开后续段会越走越偏
+		if (s_nav.map[s_nav.seg].type == (uint8_t)NAV_SEG_HOP)
+		{
+			nav_Abort();
+			return;
+		}
+
 		nav_SkipSeg();
 		return;
 	}
