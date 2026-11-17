@@ -20,6 +20,9 @@ void avoid_Step(void);
 //当前是否有有效障碍（最近一帧未超时）
 bool avoid_Obst(void);
 
+//本拍是否刚取到新帧：只有新帧才能按当前位姿换算世界坐标，旧帧会投影出"幽灵障碍"
+bool avoid_Fresh(void);
+
 //障碍纵向距离(mm)：车头到障碍；0 = 无有效障碍或视觉未给出距离（未知）
 int32_t avoid_RemainMM(void);
 

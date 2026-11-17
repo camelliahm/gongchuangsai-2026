@@ -268,6 +268,7 @@ uint8_t nav_HopStep(void)
 			s_nav.startY      = chassisDrive.odomY;
 			s_nav.hopIdx      = 0u;
 			s_nav.hopPhase    = 0u;
+			nav_BlockKnownObst();		//记忆里压边的障碍也一并算堵边
 			s_nav.hopLen      = nav_PathFind(from, s_nav.hopTarget, s_nav.hopBlocked,
 											 nav_HeadingIdx(), s_nav.hopPath,
 											 (uint8_t)NAV_PATH_NODE_MAX);

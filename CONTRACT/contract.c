@@ -573,13 +573,13 @@ void contract_ControlStep(void)
 	//2. 停车过程的停稳判断（可能投递 EV_ARRIVED）
 	chassis_CheckBraking();
 
-	/* 3. 编排层推进：内部自判状态，离开 RUNNING 即中止并交还控制权。
+	/* 3. 避障：必须在 nav_Step() 之前 —— 导航的障碍记忆要用当拍新帧换算世界坐标，
+	 *    放在 nav_Step() 后面会永远读到上一拍，新鲜帧判据失效 */
+	avoid_Step();
+
+	/* 4. 编排层推进：内部自判状态，离开 RUNNING 即中止并交还控制权。
 	 *    放在闸门之前是必须的 —— 它的归位逻辑靠"每周期都被调用"才能生效 */
 	nav_Step();
-
-	/* 4. 避障叠加：必须在 nav_Step() 之后 —— 本层只往 vx 上加让行分量，
-	 *    靠"后写"压过导航本周期算出的横向速度，故顺序不能颠倒 */
-	avoid_Step();
 
 	//5. 按状态驱动底盘
 	if (chassis.state == CHS_RUNNING)

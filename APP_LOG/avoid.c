@@ -61,6 +61,18 @@ bool avoid_Obst(void)
 }
 
 /**
+ * @brief  本拍是否刚取到新帧
+ * @retval true = 距上一帧 0 ms（本拍刚更新）
+ * @note   把车体读数换算成世界坐标时必须用新帧：旧帧仍"有效"，但车已移动/转向，
+ *         拿新位姿去投影会得到偏出几百毫米的幽灵点，进而误标堵边
+ * @author camelliahm
+ */
+bool avoid_Fresh(void)
+{
+	return ((s_av.valid != 0u) && (s_av.lastTick == xTaskGetTickCount())) ? true : false;
+}
+
+/**
  * @brief  障碍纵向距离
  * @retval mm；0 = 无有效障碍或视觉未给出距离（未知）
  * @note   调用方不可把 0 当成"贴着车头"，须另做保守处理

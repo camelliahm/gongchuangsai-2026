@@ -1,6 +1,7 @@
 #include "nav_priv.h"
 #include "nav_map.h"
 #include "nav_path.h"
+#include "avoid.h"
 #include <math.h>
 
 //编排层（任务层）：航段调度与对外入口
@@ -112,6 +113,140 @@ uint8_t nav_HeadingIdx(void)
 }
 
 /**
+ * @brief  里程计坐标 → 场地坐标（mm）
+ * @param  wx 输出：场地 X
+ * @param  wy 输出：场地 Y
+ * @note   里程计原点不在场地原点：起点固定为当前抽签的 S 节点，且里程计轴相对场地转了 yaw0
+ * @author camelliahm
+ */
+static void nav_OdomToWorld(float *wx, float *wy)
+{
+	float s = sinf(s_nav.yaw0 * NAV_DEG2RAD);
+	float c = cosf(s_nav.yaw0 * NAV_DEG2RAD);
+	float dx = -s * chassisDrive.odomX + c * chassisDrive.odomY;	//场地 X 位移
+	float dy = -c * chassisDrive.odomX - s * chassisDrive.odomY;	//场地 Y 位移
+
+	*wx = (float)nav_PathNodeX((uint8_t)NAV_NODE_S) + dx;
+	*wy = (float)nav_PathNodeY((uint8_t)NAV_NODE_S) + dy;
+}
+
+/**
+ * @brief  把当前视觉帧记成场地坐标的障碍点（每拍调用）
+ * @note   视觉在转向 / 作业段也一直有读数，但只有 HOP 平移段会用它标堵；
+ *         这里先留档，后面找路时按"点压在边上"直接绕开，避免开过去再认一遍。
+ *         同一点 300 mm 内视为同一颗；记忆满了就丢弃新点
+ * @author camelliahm
+ */
+void nav_ObserveObst(void)
+{
+	float f;
+	float l;
+	float yawW;
+	float rad;
+	float wx;
+	float wy;
+	uint8_t i;
+
+	if ((avoid_Obst() != true) || (avoid_Fresh() != true))
+	{
+		return;		//没有障碍，或这拍没有新帧：旧帧会投影出幽灵点
+	}
+
+	f = (float)avoid_RemainMM();
+	if (f <= 0.0f)
+	{
+		return;		//视觉没给距离：位置不可知，不记
+	}
+
+	l = (float)avoid_OffsetMM();
+	nav_OdomToWorld(&wx, &wy);
+
+	//车体帧 → 场地：前向 (cos,sin)、左向 (-sin,cos)
+	yawW = chassisDrive.odomYawCont - s_nav.yaw0;
+	rad  = yawW * NAV_DEG2RAD;
+	wx += f * cosf(rad) - l * sinf(rad);
+	wy += f * sinf(rad) + l * cosf(rad);
+
+	for (i = 0u; i < s_nav.obstNum; i++)
+	{
+		float dx = wx - (float)s_nav.obstX[i];
+		float dy = wy - (float)s_nav.obstY[i];
+
+		if ((dx * dx + dy * dy) < (float)(NAV_OBST_DEDUP_MM * NAV_OBST_DEDUP_MM))
+		{
+			return;		//同一颗
+		}
+	}
+
+	if (s_nav.obstNum >= (uint8_t)NAV_OBST_MEM)
+	{
+		return;			//记忆满：不覆盖旧点（旧点仍可能挡路）
+	}
+
+	s_nav.obstX[s_nav.obstNum] = (int16_t)wx;
+	s_nav.obstY[s_nav.obstNum] = (int16_t)wy;
+	s_nav.obstNum++;
+}
+
+/**
+ * @brief  把已记忆的障碍点转成堵边：点离某条边中心线 < 200 mm 即判该边不可走
+ * @note   只标边、不判断当前段；调用时机是"找路前"，重算时也复用同一份记忆
+ * @author camelliahm
+ */
+void nav_BlockKnownObst(void)
+{
+	uint8_t e;
+	uint8_t i;
+	uint8_t edgeNum = nav_PathEdgeNum();
+
+	for (e = 0u; e < edgeNum; e++)
+	{
+		const NavEdge_t *ed = nav_PathEdge(e);
+		float ax;
+		float ay;
+		float vx;
+		float vy;
+		float l2;
+
+		if (ed == NULL)
+		{
+			continue;
+		}
+
+		ax = (float)nav_PathNodeX(ed->a);
+		ay = (float)nav_PathNodeY(ed->a);
+		vx = (float)nav_PathNodeX(ed->b) - ax;
+		vy = (float)nav_PathNodeY(ed->b) - ay;
+		l2 = vx * vx + vy * vy;
+
+		for (i = 0u; i < s_nav.obstNum; i++)
+		{
+			float px = (float)s_nav.obstX[i];
+			float py = (float)s_nav.obstY[i];
+			float t  = (l2 > 0.0f) ? (((px - ax) * vx + (py - ay) * vy) / l2) : 0.0f;
+			float cx;
+			float cy;
+			float dx;
+			float dy;
+
+			if (t < 0.0f) { t = 0.0f; }
+			if (t > 1.0f) { t = 1.0f; }
+
+			cx = ax + t * vx;
+			cy = ay + t * vy;
+			dx = px - cx;
+			dy = py - cy;
+
+			if ((dx * dx + dy * dy) <= (float)(NAV_OBST_BLOCK_MM * NAV_OBST_BLOCK_MM))
+			{
+				s_nav.hopBlocked |= (uint16_t)(1u << e);
+				break;
+			}
+		}
+	}
+}
+
+/**
  * @brief  开始当前航段：记录起点、推出目标航向、清速度、复位本段重试与判据
  * @note   目标航向以"进入本段时的连续航向"为基准，故里程计的绝对漂移不会累积到路线里；
  *         平移段把目标航向锁在当前航向，顺带得到跑偏抑制
@@ -192,13 +327,14 @@ void nav_SegStart(void)
 			return;
 		}
 
-		s_nav.segDisp = ((int32_t)ring - (int32_t)s_nav.ringAt) * (int32_t)NAV_MAP_RING_STEP_MM;
+		//环号沿条带是 3-2-1（粗加工区 1 在东、暂存区 1 在南），故位号 +1 = 车体后退
+		s_nav.segDisp = ((int32_t)s_nav.ringAt - (int32_t)ring) * (int32_t)NAV_MAP_RING_STEP_MM;
 		s_nav.ringAt  = ring;
 	}
 	else if (seg->type == NAV_SEG_RING_BASE)
 	{
 		//离区前回到入口基准位，否则那半个位距会变成下一区域的横向偏差
-		s_nav.segDisp = ((int32_t)NAV_MAP_RING_DOCK_NUM - (int32_t)s_nav.ringAt)
+		s_nav.segDisp = ((int32_t)s_nav.ringAt - (int32_t)NAV_MAP_RING_DOCK_NUM)
 						* (int32_t)NAV_MAP_RING_STEP_MM;
 		s_nav.ringAt  = (uint8_t)NAV_MAP_RING_DOCK_NUM;
 	}
@@ -209,6 +345,7 @@ void nav_SegStart(void)
 		s_nav.hopDir    = (uint8_t)(((uint16_t)seg->value >> 8) & 0x03u);
 		s_nav.hopIdx    = 0u;
 		s_nav.hopPhase  = 0u;
+		nav_BlockKnownObst();		//先把记忆里压边的障碍转成堵边，再找路
 		s_nav.hopLen    = nav_PathFind(s_nav.curNode, s_nav.hopTarget, s_nav.hopBlocked,
 									   nav_HeadingIdx(), s_nav.hopPath,
 									   (uint8_t)NAV_PATH_NODE_MAX);
@@ -334,6 +471,7 @@ static void nav_Begin(void)
 	s_nav.hopLen     = 0u;
 	s_nav.hopBackMM  = 0;
 	s_nav.hopBlockEdge = NAV_EDGE_NONE;
+	s_nav.obstNum    = 0u;		//新一轮从零开始记障碍
 
 	nav_SegStart();
 }
@@ -385,6 +523,7 @@ void nav_Init(void)
 	s_nav.hopBlocked = 0u;
 	s_nav.hopBackMM  = 0;
 	s_nav.hopBlockEdge = NAV_EDGE_NONE;
+	s_nav.obstNum    = 0u;
 	s_nav.loadGroup   = (uint8_t)NAV_TASK_G_ORDER1;
 
 	for (i = 0u; i < (uint8_t)NAV_TASK_GROUP_NUM; i++)
@@ -489,6 +628,8 @@ void nav_Step(void)
 		nav_Abort();
 		return;
 	}
+
+	nav_ObserveObst();		//看到就记：转向 / 作业段的观测也留档，供后面找路用
 
 	//单段超时（按段取）：逻辑失败，跳过续走（不升级成 FAULT 中止）
 	tmo = s_nav.map[s_nav.seg].timeout;

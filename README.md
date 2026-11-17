@@ -537,6 +537,8 @@ Data[7]     保留填 0
   执行时**逐边先转向、再平移**（换向就转：前视视觉始终朝着运动方向），段末再转到到达方向；
   每条边走完把位移基准挪到当前点，故单边误差不跨边累积。**边中遇障且本边走不完时**：先反向退回
   本边起点，把该边写进堵边位图，从该节点重找；全堵则跳过本段续走。
+  另：`nav` 每拍把视觉帧按**场地坐标**记成障碍点（最多 8 颗、300 mm 内去重、只用当拍新帧），
+  找路前把这些点压到的边直接标堵 —— 转向/作业段看到的障碍也会留档，不必开到跟前再认一遍。
 
 运行时由 `nav_Init()` 装载（`nav_Load()` 可换任意表）。
 
@@ -631,7 +633,7 @@ Data[7]     保留填 0
 | `视觉模块 1`（颜色 + 对准帧解析，`vision.c`） | `vision1_Step()` 同样挂在编排序列第 1 步；`0xF5` 帧经共用组帧 / 校验后落进 `vision1Slot` | 无。消费方是**对准段**（`nav_AlignStep()`）与**装载段的挑色步**（`nav_ColorWait()`），但 `NAV_ALIGN_KP` / 窗口 / 限速 / `NAV_COLOR_HOLD_FRAMES` 全是**占位值** |
 | `夹持机构`（`grip_seq.c`，经 `auxiliary.c` 聚合） | `aux_Step()` 在编排序列第 1 步调用 `grip_Step()`，其中含 `rot_Step()` / `tray_Step()`（旋转轴与物料盘两条斜坡，无条件推进）与 `grip_SeqStep()`（装载 / 卸载 / 取回动作序列）；安全姿态由 `contract_OnEnter()` 的 IDLE / FAULT / ESTOP 登记为 `grip_Safe()`（**不含物料盘**） | ⚠ 触发方是**装载段**（`nav_LoadStep()`，三轮 + 失败重试）；抓取 / 落盘 / 安全三个高度、夹子开合角、两条斜坡速率、三个槽位角全为**占位值** |
 | **零点确认 / 对准 / 装载 / 取放 / 横移段**（`nav_seg.c`，经 `nav.c` 分派） | 七段类型 `NAV_SEG_ALIGN` / `NAV_SEG_LOAD` / `NAV_SEG_HOME` / `NAV_SEG_UNLOAD` / `NAV_SEG_RELOAD` / `NAV_SEG_RING` / `NAV_SEG_STACK`（外加码垛用的 `NAV_SEG_STACKED`），在 `nav_SegStep()` 里各自管住超时与重试（取放三段共用 `nav_GripStep()`，横移两段共用平移判据） | ⚠ `NAV_SEG_HOME` 只等 `lift.homed`，上电自动标零后本段秒过；`NAV_SEG_LOAD` 的挑色判据与横移段的位号都依赖视觉模块 2 的任务码（取不到即跳过续走） |
-| **避障层**（`avoid.c`） | `avoid_Step()` 在编排序列里紧跟 `nav_Step()` 之后，只做两件事：取视觉2 的 `0xF3` 帧、刷新"有障碍 + 纵向距离"；**不再产生任何底盘速度** | ⚠ `AVOID_HOLD_MS` 为**占位值**；视觉侧须按 `0xF3` 定稿格式发帧（障碍存在期间持续发，MCU 靠帧超时判消失） |
+| **避障层**（`avoid.c`） | `avoid_Step()` 在编排序列里排在 `nav_Step()` **之前**（导航的障碍记忆要用当拍新帧换算世界坐标），只做两件事：取视觉2 的 `0xF3` 帧、刷新"有障碍 + 纵向距离"；**不再产生任何底盘速度** | ⚠ `AVOID_HOLD_MS` 为**占位值**；视觉侧须按 `0xF3` 定稿格式发帧（障碍存在期间持续发，MCU 靠帧超时判消失） |
 
 > **`nav_Step()` 必须放在 RUNNING 闸门之前，而不是之后。** 它自带"离开 RUNNING 即中止并交还
 > 控制权"的归位逻辑（停车 / 故障 / 急停后不再拿着失效的段基准接着往下跑），该逻辑只有
@@ -655,7 +657,7 @@ Data[7]     保留填 0
 | --- | --- | --- |
 | `input`（三条串口 + 摁键） | `input_Init()` 只配硬件与字节管道；`input_Step()` **已接入**（编排序列第 1 步） | 无。串口接收走 DMA + IDLE 中断，**不开新任务**。三条通道的字节均有消费方（`screen_Step()` 已接） |
 | `vision`（两个视觉模块） | **两个都已接入**（编排序列第 1 步）：`vision1_Step()` 解析 `0xF5`（颜色 + 对准距离）、`vision_Step()` 解析 `0xF3`（障碍横向偏移）/ `0xF4`（任务码）；`vision_Init()` 在 `ALL_Init()` 归零槽位 | 无。帧解析靠 `input_Read()` 拉字节，须在**任务上下文**调用 |
-| `avoid`（避障层） | **已接入**：`avoid_Step()` 排在编排序列 `nav_Step()` **之后**；只把 `0xF3` 帧折成 `avoid_Obst()` / `avoid_RemainMM()` / `avoid_OffsetMM()`，不产生速度 | 无。⚠ `AVOID_HOLD_MS` 为**占位值**，待实测 |
+| `avoid`（避障层） | **已接入**：`avoid_Step()` 排在编排序列 `nav_Step()` **之前**（障碍记忆要用当拍新帧）；只把 `0xF3` 帧折成 `avoid_Obst()` / `avoid_RemainMM()` / `avoid_OffsetMM()`，不产生速度 | 无。⚠ `AVOID_HOLD_MS` 为**占位值**，待实测 |
 | `screen`（串口屏协议） | **已接入**：`screen_Step()` 收屏上报（编排序列第 1 步）；上屏（任务码 / 任务统计）走 `screen_ShowTask()` / `screen_ShowGet()` / `screen_ShowPut()` / `screen_ShowErr()`，**调用点在 STATE 任务**（`contract_UiStep()`）—— 屏指令是阻塞发送（115200 下最长约 6 ms），**不能放进 5 ms 控制环**；且**每个 200 ms 超时周期最多发一条**，把连发阻塞摊到多个周期。⚠ 控件名宏 `SCREEN_OBJ_*` 是**占位值**，按 TJC 工程实际控件名改 | 屏上报的字节经 `input_Read(INPUT_SCREEN)` 拉取，须在**任务上下文**调用 |
 | `oled` | **已接入**：`oled_Step()` 在 STATE 任务里紧跟 `contract_UiStep()`（内部已按 `OLED_REFRESH_MS` 限速） | 无。注意刷新是阻塞式软件 I2C，**不能放进 5 ms 控制环**；放在 STATE 是为了让阻塞与屏发送**在同一任务内串行**，不与控制环叠加 |
 | `servo` | **三路都已由 `grip_seq.c` 的夹持机构接管**（CH1 旋转轴 / CH2 夹子 / CH3 车载物料盘），无需额外接入；标定行程走 `CMD_GRIP_*`（`0x33`~`0x37`）或直接调 `servo_SetPulse()` | 无。⚠ **不要绕过夹持机构直接改这三路的角度** —— 会与旋转轴 / 物料盘斜坡和装载序列打架 |
@@ -744,7 +746,8 @@ Data[7]     保留填 0
 - ⚠ **位号越界即跳过续走**：任务码的位置组不做范围校验，取值落在 1~3 之外、
   或第二批某色在第一批里找不到同色物料，横移段入口就 `nav_SkipSeg()`，不猜。
 - 位号与靶位几何由代码给定，不是可调量：两区各 3 个靶位沿 580 长边等距 150，区域中心即 2 号靶位
-  （`NAV_MAP_RING_DOCK_NUM`），位号 +1 = 车体前进 150（`NAV_MAP_RING_STEP_MM = +150`）。
+  （`NAV_MAP_RING_DOCK_NUM`）；环号沿条带 3-2-1（图 1/图 3：粗加工区 1 在东、暂存区 1 在南），
+  故位号 +1 = 车体后退 150（`NAV_MAP_RING_STEP_MM = 150`）。
 
 ### 视觉模块 2（`vision.c`）：任务码 + 避障帧均已定稿并接入
 

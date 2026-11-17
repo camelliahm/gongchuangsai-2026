@@ -17,6 +17,10 @@
 #define NAV_ALIGN_HOLD_CNT	(NAV_ALIGN_HOLD_MS / NAV_CTRL_PERIOD_MS)	//对准保持判据的周期数
 #define NAV_DEG2RAD			(0.01745329252f)	//度 → 弧度
 
+#define NAV_OBST_MEM		(8u)		//障碍记忆上限（颗）
+#define NAV_OBST_DEDUP_MM	(300)		//记忆去重半径(mm)：两点间小于此值视为同一颗
+#define NAV_OBST_BLOCK_MM	(200)		//记忆点离走廊中心线小于此值即判该边不可走(mm)，与 NAV_AVOID_HALF_MM 同口径
+
 #define NAV_GRIP_UNLOAD		(0u)	//取放模式：卸料（物料盘 → 车外目标区，平放）
 #define NAV_GRIP_RELOAD		(1u)	//取放模式：取回（车外目标区 → 物料盘）
 #define NAV_GRIP_STACK		(2u)	//取放模式：码垛卸料（同卸料，放置高度抬一个料高）
@@ -72,6 +76,12 @@ typedef struct {
 	int32_t			hopBackMM;		//本次退回还要走的距离(mm)：遇障时等于已走投影
 	uint8_t			hopBlockEdge;	//遇障要标堵的边号；NAV_EDGE_NONE = 未取到
 
+	//障碍记忆（世界坐标 mm）：视觉在转向 / 作业段也一直在看，见到就留档，
+	//下一段找路直接绕开，避免"开过去再认一遍、又退回来"
+	uint8_t			obstNum;						//已记忆的障碍点数
+	int16_t			obstX[NAV_OBST_MEM];			//障碍世界 X(mm)
+	int16_t			obstY[NAV_OBST_MEM];			//障碍世界 Y(mm)
+
 	//装载段
 	uint8_t			loadGroup;		//本轮装载读哪一组颜色：NAV_TASK_G_ORDER1 / ORDER2
 
@@ -101,6 +111,8 @@ void    nav_SegStart(void);				//开始当前航段：记录起点、推出目�
 uint8_t nav_SegStep(void);				//执行当前航段，完成时返回 1
 uint8_t nav_IsRingFamily(uint8_t type);	//本段是否属"目标区取放"族（位号跨段保持）
 uint8_t nav_HeadingIdx(void);			//当前机头的世界方向号（NAV_DIR_*）
+void    nav_ObserveObst(void);			//当前视觉帧 → 世界坐标障碍记忆（每拍调用）
+void    nav_BlockKnownObst(void);		//把记忆里压在某条边上的障碍转成堵边
 
 //nav_seg.c
 uint8_t nav_MotionStep(void);			//平移 / 横移段到位判据与速度给定
