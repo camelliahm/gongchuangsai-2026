@@ -355,9 +355,10 @@ Data[7]     保留填 0
 | 夹子 | `servo_SetAngle(1, …)` = TIM3 **CH2**（PC7） |
 | 端点角 | `GRIP_ROT_PICK_DEG = 0°`（取料位，朝原料区）、`GRIP_ROT_PLACE_DEG = 180°`（落盘位，朝车上物料盘） |
 | 安全位 | `GRIP_ROT_SAFE_DEG = 90°`（两工位中间）——上电姿态与**急停 / 故障 / IDLE 姿态** |
-| 斜坡 | 两轴**都必须限速**：`grip_RotTo()` / `grip_TrayTo()` 只记目标，`rot_Step()` / `tray_Step()` 每控制周期各逼近一步（`GRIP_ROT_SLEW_DEG` / `GRIP_TRAY_SLEW_DEG`，占位 1.0°/周期 → 180° 约 0.9 s、240° 约 1.2 s），**不可一次给大目标差** |
-| 车载物料盘 | `servo_SetAngle(2, …)` = TIM3 **CH3**（PC8），**270° 舵机** —— 量程按通道单独标定（`servo.h` 的 `SERVO_*_CH3`），否则 240° 会被截断到 180° |
-| 三个槽位 | `GRIP_TRAY_POS1/2/3_DEG = 0° / 120° / 240°`；**槽位角即指令角**，机械上把槽位 k 装成该角正对落料点 —— 任务码顺序第 k 位就落进槽位 k |
+| 斜坡 | 两轴**都必须限速**：`grip_RotTo()` / `grip_TrayTo()` 只记目标，`rot_Step()` / `tray_Step()` 每控制周期各逼近一步（`GRIP_ROT_SLEW_DEG` / `GRIP_TRAY_SLEW_DEG`，占位 1.0°/周期 → 180° 约 0.9 s），**不可一次给大目标差** |
+| 车载物料盘 | `servo_SetAngle(2, …)` = TIM3 **CH3**（PC8），**270° 舵机** —— 量程按通道单独标定（`servo.h` 的 `SERVO_*_CH3`），否则 180° 槽位正好顶在默认量程边界 |
+| 三个槽位 | `GRIP_TRAY_POS1/2/3_DEG = 0° / 90° / 180°`（每档 90°）；**槽位角即指令角**，机械上把槽位 k 装成该角正对落料点 —— 任务码顺序第 k 位就落进槽位 k |
+| 上电姿态 | `servo_Init()` 按通道给初始角：CH1 旋转轴 90°（安全位）、CH2 夹子 10°（张开）、CH3 物料盘 90°（槽位二）—— 与 `grip_Init()` / `grip_Safe()` 一致，上电不再先摆到 0° |
 | 换批复位 | 装满 `GRIP_LOAD_TOTAL` 轮后自动转回位置一（`GRIP_TRAY_HOME` 阶段）；装载段入口的 `grip_ResetLoad()` 也会顺带归位 |
 
 **一轮装载动作序列**（`grip_LoadOnce()` 启动，`grip_Step()` 由 `aux_Step()` 每 5 ms 推进）：

@@ -8,7 +8,13 @@ static const float s_degMax[SERVO_NUM]   = { SERVO_ANGLE_MAX, SERVO_ANGLE_MAX, S
 static const uint16_t s_usMin[SERVO_NUM] = { SERVO_PULSE_MIN_US, SERVO_PULSE_MIN_US, SERVO_PULSE_MIN_US_CH3 };	//各通道最小脉宽(us)
 static const uint16_t s_usMax[SERVO_NUM] = { SERVO_PULSE_MAX_US, SERVO_PULSE_MAX_US, SERVO_PULSE_MAX_US_CH3 };	//各通道最大脉宽(us)
 
-static float s_angle[SERVO_NUM];	//当前设定角度（非实际反馈）
+//每通道上电初始角（°）：与 servo.h 的 SERVO_INIT_DEG_* 对应
+static const float s_initDeg[SERVO_NUM] = {
+	SERVO_INIT_DEG_CH1, SERVO_INIT_DEG_CH2, SERVO_INIT_DEG_CH3
+};
+
+//当前设定角度（非实际反馈）
+static float s_angle[SERVO_NUM];
 
 /**
  * @brief  三路舵机 PWM 初始化
@@ -36,7 +42,6 @@ void servo_Init(void)
 	for (i = 0; i < SERVO_NUM; i++)
 	{
 		GPIO_PinAFConfig(GPIOC, s_src[i], GPIO_AF_TIM3);
-		s_angle[i] = 0.0f;
 	}
 
 	//时基：1MHz 计数，周期 20ms（50Hz）
@@ -56,6 +61,12 @@ void servo_Init(void)
 	TIM_OC1Init(TIM3, &o);
 	TIM_OC2Init(TIM3, &o);
 	TIM_OC3Init(TIM3, &o);
+
+	//上电姿态：三路直接给初始角（CH3 = 物料盘 90°），避免先落到最小脉宽再摆过去
+	for (i = 0; i < SERVO_NUM; i++)
+	{
+		(void)servo_SetAngle((uint8_t)i, s_initDeg[i]);
+	}
 
 	TIM_Cmd(TIM3, ENABLE);
 }

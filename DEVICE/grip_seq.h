@@ -21,16 +21,18 @@
 
 /*---- 车载物料盘（旋转舵机 = TIM3 CH3 = PC8，270° 行程）----*/
 /* 三槽位按搬运顺序落料：任务码第 1 组的第 k 位 → 槽位 k；
- * 槽位角即舵机指令角，机械上把槽位 k 装成该角正对夹持机构的落料点（顺序 1 = 位置一 = 0°） */
+ * 槽位角即舵机指令角，机械上把槽位 k 装成该角正对夹持机构的落料点（0° / 90° / 180°，每档 90°）；
+ * 上电停在 90°（槽位二）—— 270° 舵机的中点，两侧都留出余量 */
 
 #define GRIP_TRAY_CH		(2u)		//物料盘舵机通道（TIM3 CH3 = PC8）
 #define GRIP_TRAY_POS_NUM	(3u)		//槽位数量，须与 GRIP_LOAD_TOTAL 一致
 
-#define GRIP_TRAY_POS1_DEG	(0.0f)		//槽位一(°)：顺序 1 的物料落点，兼上电 / 换批复位角
-#define GRIP_TRAY_POS2_DEG	(120.0f)	//槽位二(°)：顺序 2 的物料落点
-#define GRIP_TRAY_POS3_DEG	(240.0f)	//槽位三(°)：顺序 3 的物料落点
+#define GRIP_TRAY_POS1_DEG	(0.0f)		//槽位一(°)：顺序 1 的物料落点，兼换批复位角
+#define GRIP_TRAY_POS2_DEG	(90.0f)		//槽位二(°)：顺序 2 的物料落点
+#define GRIP_TRAY_POS3_DEG	(180.0f)	//槽位三(°)：顺序 3 的物料落点
+#define GRIP_TRAY_POWERON_DEG	(GRIP_TRAY_POS2_DEG)	//上电默认角(°)：槽位二，须与 SERVO_INIT_DEG_CH3 一致
 
-#define GRIP_TRAY_SLEW_DEG	(1.0f)		//物料盘单周期最大角度增量(°)：限速使动作柔和；240° 约 1.2 s  ⚠ 待实测
+#define GRIP_TRAY_SLEW_DEG	(1.0f)		//物料盘单周期最大角度增量(°)：限速使动作柔和；180° 约 0.9 s  ⚠ 待实测
 #define GRIP_TRAY_TOL_DEG	(2.0f)		//物料盘到位判据(°)
 
 #define GRIP_JAW_OPEN_DEG	(10.0f)		//夹子张开角(°)  ⚠ 占位值，待实测

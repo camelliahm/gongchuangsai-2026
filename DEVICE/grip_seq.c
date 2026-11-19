@@ -39,7 +39,7 @@ void grip_SetJaw(bool close)
  * @brief  物料盘转到指定槽位
  * @param  pos 槽位序号 1~GRIP_TRAY_POS_NUM，越界忽略
  * @note   只记目标，实际转动由 tray_Step() 按 GRIP_TRAY_SLEW_DEG 每周期逼近；
- *         270° 舵机一步跳 240° 会把盘上的物料甩出去
+ *         270° 舵机一步跳 180° 会把盘上的物料甩出去
  * @author camelliahm
  */
 void grip_TrayTo(uint8_t pos)
@@ -52,7 +52,7 @@ void grip_TrayTo(uint8_t pos)
 
 /**
  * @brief  物料盘回位置一
- * @note   上电姿态与换批复位共用；同样走斜坡，不会一步跳
+ * @note   换批复位用（上电姿态是 GRIP_TRAY_POWERON_DEG）；同样走斜坡，不会一步跳
  * @author camelliahm
  */
 void grip_TrayHome(void)
@@ -335,13 +335,13 @@ void grip_Init(void)
 	grip.dropH      = GRIP_H_U_DROP_MM;
 	grip.rotTarget  = GRIP_ROT_SAFE_DEG;
 	grip.rotNow     = GRIP_ROT_SAFE_DEG;
-	grip.trayTarget = GRIP_TRAY_POS1_DEG;
-	grip.trayNow    = GRIP_TRAY_POS1_DEG;
+	grip.trayTarget = GRIP_TRAY_POWERON_DEG;
+	grip.trayNow    = GRIP_TRAY_POWERON_DEG;
 	grip.phaseTick  = xTaskGetTickCount();
 
 	(void)servo_SetAngle(GRIP_ROT_CH, GRIP_ROT_SAFE_DEG);
 	(void)servo_SetAngle(GRIP_JAW_CH, GRIP_JAW_OPEN_DEG);
-	(void)servo_SetAngle(GRIP_TRAY_CH, GRIP_TRAY_POS1_DEG);
+	(void)servo_SetAngle(GRIP_TRAY_CH, GRIP_TRAY_POWERON_DEG);
 }
 
 /**

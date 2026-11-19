@@ -18,6 +18,12 @@
 #define SERVO_PULSE_MAX_US_CH3	(2500u)		//CH3 最大角度对应脉宽(us)  ⚠ 待实测
 #define SERVO_ANGLE_MAX_CH3		(270.0f)	//CH3 脉宽范围对应的角度
 
+/*---- 上电初始角：servo_Init() 直接给出，避免上电先落在最小脉宽再摆到工作位 ----*/
+/* 三路都取安全姿态，与 grip_Init() / grip_Safe() 一致；改夹持机构标定时须同步这三项 */
+#define SERVO_INIT_DEG_CH1	(90.0f)		//CH1 旋转轴：安全位，须与 GRIP_ROT_SAFE_DEG 一致
+#define SERVO_INIT_DEG_CH2	(10.0f)		//CH2 夹子：张开（安全），须与 GRIP_JAW_OPEN_DEG 一致
+#define SERVO_INIT_DEG_CH3	(90.0f)		//CH3 物料盘：须与 GRIP_TRAY_POWERON_DEG 一致
+
 /*---- 时基：TIM3 挂 APB1，定时器时钟 84MHz ----*/
 //PSC = 84-1 → 计数 1MHz（1 格 = 1us）；ARR = 1000000/50-1 → 周期 20ms
 #define SERVO_TIM_PSC		(84u - 1u)	//预分频：84 MHz → 1 MHz 计数（1 格 = 1 us）
