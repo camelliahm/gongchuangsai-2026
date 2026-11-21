@@ -41,4 +41,20 @@ void bmi088_ReadAccMss(float acc[3]);
 //读陀螺仪（rad/s）
 void bmi088_ReadGyrRad(float gyr[3]);
 
+//读开机自检时缓存的芯片 ID（0x1E=30 / 0x0F=15 为正常）；不触发 SPI
+void bmi088_GetId(uint8_t *accId, uint8_t *gyrId);
+
+//开机 I2C 扫描结果：bit0 0x18 / bit1 0x19 / bit2 0x68 / bit3 0x69（0 = I2C 上也没人应答）
+extern __IO uint8_t bmi088I2cMask;
+
+//1 = 陀螺仪在线（IMU 可用的前提）；0 = 离线，航向退回纯里程计
+extern __IO uint8_t bmi088Ok;
+
+//1 = 加速度计也在线（只影响 pitch/roll，不影响航向融合）
+extern __IO uint8_t bmi088AccOk;
+
+//引脚自检读数：bit0 PA5 / bit1 PA6 / bit2 PA7；正常应为 上拉=7、下拉=0
+extern __IO uint8_t bmi088PinUp;
+extern __IO uint8_t bmi088PinDn;
+
 #endif

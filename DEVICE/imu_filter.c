@@ -103,8 +103,25 @@ void imu_filter_Step(void)
 {
 	float gyr[3], acc[3], euler[3];
 
+	if (bmi088Ok == 0u)
+	{
+		return;		//陀螺仪不在线：姿态保持上次值（航向由里程计兜底）
+	}
+
 	bmi088_ReadGyrRad(gyr);
-	bmi088_ReadAccMss(acc);
+
+	if (bmi088AccOk != 0u)
+	{
+		bmi088_ReadAccMss(acc);
+	}
+	else
+	{
+		//加速度计单独失效：仍用陀螺仪更新 yaw，pitch/roll 无观测输入
+		acc[0] = 0.0f;
+		acc[1] = 0.0f;
+		acc[2] = 0.0f;
+	}
+
 	imu_filter_Update(gyr, acc, euler);
 }
 
@@ -119,4 +136,29 @@ void imu_filter_GetEuler(float euler[3])
 	euler[0] = s_euler[0];
 	euler[1] = s_euler[1];
 	euler[2] = s_euler[2];
+}
+
+/**
+ * @brief  读回低通后的角速度
+ * @param  gyr 输出 rad/s（x/y/z）
+ * @note   只读缓存，不碰 SPI；供 OLED 等慢任务显示，避免与控制环抢软 SPI
+ * @author camelliahm
+ */
+void imu_filter_GetGyr(float gyr[3])
+{
+	gyr[0] = s_lpf_gyr[0];
+	gyr[1] = s_lpf_gyr[1];
+	gyr[2] = s_lpf_gyr[2];
+}
+
+/**
+ * @brief  读回低通后的加速度
+ * @param  acc 输出 m/s²（x/y/z）
+ * @author camelliahm
+ */
+void imu_filter_GetAcc(float acc[3])
+{
+	acc[0] = s_lpf_acc[0];
+	acc[1] = s_lpf_acc[1];
+	acc[2] = s_lpf_acc[2];
 }

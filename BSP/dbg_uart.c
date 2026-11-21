@@ -13,7 +13,8 @@
  *         全整数（mm / 0.1 度），cs = '$' 之后到 '*' 之前的字节异或
  * 命令帧：'#' 开头、'\n' 结束，回 $ACK,<命令> 或 $NAK,<命令>
  *         #M0 底盘测试表 / #M1 找路测试表 / #M9 正式表（仅 IDLE/READY 生效）
- *         #P 立即发一帧 / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率 */
+ *         #P 立即发一帧 / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率
+ *         #A 切匿名协议帧 / #V 切回 VOFA 文本帧（上电默认文本） */
 
 /*---- 参数 ----------------------------------------*/
 #define DBG_BAUD			(115200u)				//波特率
@@ -25,6 +26,14 @@
 #define DBG_RX_GAP_MS		(300u)					//半条命令的静默超时(ms)：超过即丢弃
 #define DBG_PERIOD_DEF_MS	(100u)					//默认遥测周期(ms)，即 10 Hz
 
+/*---- 匿名 V8 协议（0xAB 帧）----*/
+#define DBG_ANO_HEAD		(0xABu)		//帧头
+#define DBG_ANO_SADDR		(0x21u)		//本机设备 ID（1~199 自定义，与上位机配置一致）
+#define DBG_ANO_DADDR		(0xFEu)		//上位机 ID
+#define DBG_ANO_ID_PATH		(0xF1u)		//灵活格式帧 1：S16 X / S16 Y（mm），画 XY 路径
+#define DBG_ANO_ID_STAT		(0xF2u)		//灵活格式帧 2：S16 YAW / STATE / SEG / TYPE / BLOCKED / OBST
+#define DBG_ANO_BUF			(32u)		//单帧最大长度：6 字节头 + DATA + 2 字节校验
+
 /*---- 状态 ----------------------------------------*/
 static volatile uint8_t  s_ring[DBG_RING_SIZE];	//RX 环形缓冲（中断写、任务读）
 static volatile uint16_t s_head;				//环形缓冲写指针（中断侧）
@@ -35,6 +44,7 @@ static uint32_t s_rxTick;						//最近一次收到字节的 tick
 static uint16_t s_seq;							//遥测帧序号
 static uint32_t s_txTick;						//上一帧遥测的 tick
 static uint32_t s_periodMs = DBG_PERIOD_DEF_MS;	//遥测周期(ms)，由 #R 改写
+static uint8_t  s_anoMode;						//1 = 匿名协议帧，0 = VOFA 文本帧
 
 /*---- 中断服务：收一个字节进环形缓冲 ----------------------------------------*/
 
@@ -194,11 +204,11 @@ static void dbg_Ack(const char *cmd, uint8_t ok)
 }
 
 /**
- * @brief  发一帧遥测
+ * @brief  发一帧 VOFA 文本遥测
  * @note   位置取车心场地坐标；yaw 为车头相对场地的航向（0.1 度）
  * @author camelliahm
  */
-static void dbg_SendFrame(void)
+static void dbg_SendText(void)
 {
 	char     b[DBG_TX_MAX];
 	uint8_t  n = 0u;
@@ -245,6 +255,112 @@ static void dbg_SendFrame(void)
 	}
 
 	s_seq++;
+}
+
+/**
+ * @brief  追加小端 S16
+ * @param  buf 目标缓冲  pos 写入位置  v 数值
+ * @retval 追加后的写入位置
+ * @author camelliahm
+ */
+static uint8_t dbg_PutS16(uint8_t *buf, uint8_t pos, int16_t v)
+{
+	buf[pos++] = (uint8_t)((uint16_t)v & 0xFFu);
+	buf[pos++] = (uint8_t)(((uint16_t)v >> 8) & 0xFFu);
+	return pos;
+}
+
+/**
+ * @brief  按匿名 V8 帧格式发一帧
+ * @param  id 功能码  data 数据区  len 数据区长度
+ * @note   校验：SC = 从 0xAB 到 DATA 末逐字节求和；AC = 每步 SC 再累加（均取低 8 位）
+ * @author camelliahm
+ */
+static void dbg_AnoSend(uint8_t id, const uint8_t *data, uint16_t len)
+{
+	uint8_t  b[DBG_ANO_BUF];
+	uint16_t n = 0u;
+	uint16_t i;
+	uint8_t  sc = 0u;
+	uint8_t  ac = 0u;
+
+	if ((uint16_t)(len + 8u) > (uint16_t)sizeof(b))
+	{
+		return;
+	}
+
+	b[n++] = DBG_ANO_HEAD;
+	b[n++] = DBG_ANO_SADDR;
+	b[n++] = DBG_ANO_DADDR;
+	b[n++] = id;
+	b[n++] = (uint8_t)(len & 0xFFu);
+	b[n++] = (uint8_t)((len >> 8) & 0xFFu);
+
+	for (i = 0u; i < len; i++)
+	{
+		b[n++] = data[i];
+	}
+
+	for (i = 0u; i < n; i++)
+	{
+		sc = (uint8_t)(sc + b[i]);
+		ac = (uint8_t)(ac + sc);
+	}
+
+	b[n++] = sc;
+	b[n++] = ac;
+
+	for (i = 0u; i < n; i++)
+	{
+		dbg_PutChar((char)b[i]);
+	}
+}
+
+/**
+ * @brief  发一帧匿名协议遥测（只用灵活格式帧：0xF1 路径 / 0xF2 状态）
+ * @note   0xF1 = X/Y(mm) 供 XY 路径图；0xF2 = 航向 / 状态 / 段号 / 段类型 / 堵边 / 障碍数
+ * @author camelliahm
+ */
+static void dbg_SendAno(void)
+{
+	uint8_t d[16];
+	uint8_t n;
+	int16_t x;
+	int16_t y;
+
+	nav_GetWorldPos(&x, &y);
+
+	//0xF1 灵活帧 1：S16 X / S16 Y（mm）—— 上位机按 2 个 int16 配置
+	n = 0u;
+	n = dbg_PutS16(d, n, x);
+	n = dbg_PutS16(d, n, y);
+	dbg_AnoSend(DBG_ANO_ID_PATH, d, n);
+
+	//0xF2 灵活帧 2：S16 YAW(0.1°) / STATE / SEG / TYPE / BLOCKED / OBST —— 按 6 个 int16 配置
+	n = 0u;
+	n = dbg_PutS16(d, n, nav_GetWorldYaw10());
+	n = dbg_PutS16(d, n, (int16_t)chassis.state);
+	n = dbg_PutS16(d, n, (int16_t)nav_GetSeg());
+	n = dbg_PutS16(d, n, (int16_t)nav_GetSegType());
+	n = dbg_PutS16(d, n, (int16_t)nav_GetBlocked());
+	n = dbg_PutS16(d, n, (int16_t)nav_GetObstNum());
+	dbg_AnoSend(DBG_ANO_ID_STAT, d, n);
+}
+
+/**
+ * @brief  按当前模式发一帧遥测
+ * @author camelliahm
+ */
+static void dbg_SendFrame(void)
+{
+	if (s_anoMode != 0u)
+	{
+		dbg_SendAno();
+	}
+	else
+	{
+		dbg_SendText();
+	}
 }
 
 /*---- 命令解析 ----------------------------------------*/
@@ -299,6 +415,16 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 	{
 	case 'P':
 		dbg_SendFrame();
+		ok = 1u;
+		break;
+
+	case 'A':
+		s_anoMode = 1u;		//切匿名 V8 帧（0xF1 XY + 0xF2 状态）
+		ok = 1u;
+		break;
+
+	case 'V':
+		s_anoMode = 0u;		//切回 VOFA 文本帧
 		ok = 1u;
 		break;
 

@@ -22,6 +22,10 @@ void imu_filter_Step(void);
 //读回当前姿态（rad，yaw/pitch/roll）；无数据时返回上次结果
 void imu_filter_GetEuler(float euler[3]);
 
+//读回低通后的角速度(rad/s) / 加速度(m/s²)，不触发新采样（供 OLED 等慢任务看）
+void imu_filter_GetGyr(float gyr[3]);
+void imu_filter_GetAcc(float acc[3]);
+
 //喂入角速度（rad/s）与加速度（m/s²），低通 + 互补融合，输出欧拉角（rad，yaw/pitch/roll）
 void imu_filter_Update(float gyr[3], float acc[3], float euler[3]);
 

@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-//UART4 无线调试通道：PC10=TX / PC11=RX，115200 8N1；文本 CSV 遥测 + '#' 开头命令
+//UART4 无线调试通道：PC10=TX / PC11=RX，115200 8N1；VOFA 文本帧 / 匿名 V8 帧 + '#' 开头命令
 //⚠ 默认关闭；启用加 -DDBG_UART=1，测试表另需 -DNAV_TEST_PLAN=1（见 nav.h）
 #ifndef DBG_UART
 #define DBG_UART	(0)		//1 = 编译调试通道（遥测 + 命令），0 = 零初始化、零引脚、零体积

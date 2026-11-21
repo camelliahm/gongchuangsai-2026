@@ -1,10 +1,19 @@
 #include "bmi088.h"
+#include <stddef.h>
 
 /* BMI088 软 SPI 驱动：SCK=PA5、MOSI=PA7、MISO=PA6（SDO1/SDO2 共用）、CSB1=PB0（ACC）、CSB2=PB1（GYR）。
  * 加速度计与陀螺仪靠 CS 分时选通，共用一根 MISO。 */
 
-/*---- CS 控制（低有效）----*/
-static void cs_acc(uint8_t en)
+static uint8_t s_accId;		//开机自检读到的加速度计 ID（正常 0x1E）
+static uint8_t s_gyrId;		//开机自检读到的陀螺仪 ID（正常 0x0F）
+
+__IO uint8_t bmi088Ok;		//1 = 陀螺仪在线（IMU 可用的前提）
+__IO uint8_t bmi088AccOk;	//1 = 加速度计也在线（只影响 pitch/roll，不影响航向）
+__IO uint8_t bmi088I2cMask;	//开机 I2C 扫描结果：bit0 0x18 / bit1 0x19 / bit2 0x68 / bit3 0x69
+__IO uint8_t bmi088PinUp;	//引脚自检-上拉读数：bit0 PA5(SCK) / bit1 PA6(MISO) / bit2 PA7(MOSI)
+__IO uint8_t bmi088PinDn;	//引脚自检-下拉读数：同上位序
+
+/*---- CS 控制（低有效）----*/static void cs_acc(uint8_t en)
 {
 	if (en) { GPIO_ResetBits(BMI088_CSB1_PORT, BMI088_CSB1_PIN); }	//拉低选通
 	else    { GPIO_SetBits(BMI088_CSB1_PORT, BMI088_CSB1_PIN); }
@@ -45,6 +54,194 @@ static uint8_t spi_read_byte(void)
 		sck_l();
 	}
 	return r;
+}
+
+/**
+ * @brief  空循环延时
+ * @param  n 循环次数（约 n/3.3 µs @168 MHz）
+ * @author camelliahm
+ */
+static void bmi088_DelayNop(uint32_t n)
+{
+	volatile uint32_t i;
+
+	for (i = 0u; i < n; i++)
+	{
+		__NOP();
+	}
+}
+
+/*---- 诊断用：PA5/PA6/PA7 引脚自检 ----*/
+
+/**
+ * @brief  三根 SPI 线做上拉 / 下拉读数，判断是否被短到地或 3.3 V
+ * @note   正常（悬空或接高阻输入）：上拉读 1、下拉读 0，即 up=7 / dn=0；
+ *         MISO 短地 → up 的 bit1 为 0；短 3.3 V → dn 的 bit1 为 1
+ * @author camelliahm
+ */
+static void bmi088_PinTest(void)
+{
+	GPIO_InitTypeDef g;
+	uint8_t up = 0u;
+	uint8_t dn = 0u;
+
+	g.GPIO_Pin   = BMI088_SCK_PIN | BMI088_SDO_PIN | BMI088_SDI_PIN;
+	g.GPIO_Mode  = GPIO_Mode_IN;
+	g.GPIO_OType = GPIO_OType_PP;
+	g.GPIO_Speed = GPIO_Speed_2MHz;
+
+	g.GPIO_PuPd = GPIO_PuPd_UP;
+	GPIO_Init(GPIOA, &g);
+	bmi088_DelayNop(2000u);
+
+	if (GPIO_ReadInputDataBit(BMI088_SCK_PORT, BMI088_SCK_PIN) != Bit_RESET) { up |= 0x01u; }
+	if (GPIO_ReadInputDataBit(BMI088_SDO_PORT, BMI088_SDO_PIN) != Bit_RESET) { up |= 0x02u; }
+	if (GPIO_ReadInputDataBit(BMI088_SDI_PORT, BMI088_SDI_PIN) != Bit_RESET) { up |= 0x04u; }
+
+	g.GPIO_PuPd = GPIO_PuPd_DOWN;
+	GPIO_Init(GPIOA, &g);
+	bmi088_DelayNop(2000u);
+
+	if (GPIO_ReadInputDataBit(BMI088_SCK_PORT, BMI088_SCK_PIN) != Bit_RESET) { dn |= 0x01u; }
+	if (GPIO_ReadInputDataBit(BMI088_SDO_PORT, BMI088_SDO_PIN) != Bit_RESET) { dn |= 0x02u; }
+	if (GPIO_ReadInputDataBit(BMI088_SDI_PORT, BMI088_SDI_PIN) != Bit_RESET) { dn |= 0x04u; }
+
+	bmi088PinUp = up;
+	bmi088PinDn = dn;
+
+	//恢复：SCK/MOSI 推挽输出，MISO 上拉输入
+	g.GPIO_Pin   = BMI088_SCK_PIN | BMI088_SDI_PIN;
+	g.GPIO_Mode  = GPIO_Mode_OUT;
+	g.GPIO_OType = GPIO_OType_PP;
+	g.GPIO_PuPd  = GPIO_PuPd_NOPULL;
+	g.GPIO_Speed = GPIO_Speed_50MHz;
+	GPIO_Init(GPIOA, &g);
+
+	g.GPIO_Pin  = BMI088_SDO_PIN;
+	g.GPIO_Mode = GPIO_Mode_IN;
+	g.GPIO_PuPd = GPIO_PuPd_UP;
+	GPIO_Init(GPIOA, &g);
+}
+
+/*---- 诊断用 I2C 扫描：PS 悬空时芯片会落在 I2C 模式，用它判断芯片是否活着 ----*/
+
+/**
+ * @brief  I2C 半周期延时（约 3 µs，100~150 kHz）
+ * @author camelliahm
+ */
+static void i2c_Delay(void)
+{
+	bmi088_DelayNop(60u);
+}
+
+/** @brief  I2C 时钟线（PA5） */
+static void i2c_Scl(uint8_t v)
+{
+	if (v) { GPIO_SetBits(BMI088_SCK_PORT, BMI088_SCK_PIN); }
+	else   { GPIO_ResetBits(BMI088_SCK_PORT, BMI088_SCK_PIN); }
+	i2c_Delay();
+}
+
+/** @brief  I2C 数据线（PA7） */
+static void i2c_Sda(uint8_t v)
+{
+	if (v) { GPIO_SetBits(BMI088_SDI_PORT, BMI088_SDI_PIN); }
+	else   { GPIO_ResetBits(BMI088_SDI_PORT, BMI088_SDI_PIN); }
+	i2c_Delay();
+}
+
+/** @brief  读数据线电平 */
+static uint8_t i2c_SdaRead(void)
+{
+	return (GPIO_ReadInputDataBit(BMI088_SDI_PORT, BMI088_SDI_PIN) == Bit_SET) ? 1u : 0u;
+}
+
+/** @brief  起始条件 */
+static void i2c_Start(void)
+{
+	i2c_Sda(1);
+	i2c_Scl(1);
+	i2c_Sda(0);
+	i2c_Scl(0);
+}
+
+/** @brief  停止条件 */
+static void i2c_Stop(void)
+{
+	i2c_Sda(0);
+	i2c_Scl(1);
+	i2c_Sda(1);
+}
+
+/**
+ * @brief  I2C 写一个字节
+ * @retval 1 = 从机 ACK
+ * @author camelliahm
+ */
+static uint8_t i2c_Write(uint8_t b)
+{
+	uint8_t i;
+	uint8_t ack;
+
+	for (i = 0u; i < 8u; i++)
+	{
+		i2c_Sda((uint8_t)((b & 0x80u) ? 1u : 0u));
+		b = (uint8_t)(b << 1);
+		i2c_Scl(1);
+		i2c_Scl(0);
+	}
+
+	i2c_Sda(1);		//释放 SDA
+	i2c_Scl(1);
+	ack = (i2c_SdaRead() == 0u) ? 1u : 0u;
+	i2c_Scl(0);
+
+	return ack;
+}
+
+/**
+ * @brief  探测某个 7 位地址是否有从机应答
+ * @author camelliahm
+ */
+static uint8_t i2c_Probe(uint8_t addr7)
+{
+	uint8_t ack;
+
+	i2c_Start();
+	ack = i2c_Write((uint8_t)(addr7 << 1));
+	i2c_Stop();
+
+	return ack;
+}
+
+/**
+ * @brief  按 I2C 扫描 0x18/0x19/0x68/0x69，结果写入 bmi088I2cMask
+ * @note   仅用于诊断；扫完把 PA5/PA7 恢复成 SPI 的推挽输出
+ * @author camelliahm
+ */
+static void bmi088_I2cScan(void)
+{
+	GPIO_InitTypeDef g;
+
+	g.GPIO_Pin   = BMI088_SCK_PIN | BMI088_SDI_PIN;
+	g.GPIO_Mode  = GPIO_Mode_OUT;
+	g.GPIO_OType = GPIO_OType_OD;		//I2C 开漏
+	g.GPIO_PuPd  = GPIO_PuPd_UP;
+	g.GPIO_Speed = GPIO_Speed_50MHz;
+	GPIO_Init(GPIOA, &g);
+
+	i2c_Sda(1);
+	i2c_Scl(1);
+
+	bmi088I2cMask = 0u;
+	if (i2c_Probe(0x18u) != 0u) { bmi088I2cMask |= 0x01u; }
+	if (i2c_Probe(0x19u) != 0u) { bmi088I2cMask |= 0x02u; }
+	if (i2c_Probe(0x68u) != 0u) { bmi088I2cMask |= 0x04u; }
+	if (i2c_Probe(0x69u) != 0u) { bmi088I2cMask |= 0x08u; }
+
+	g.GPIO_OType = GPIO_OType_PP;		//恢复 SPI 推挽
+	g.GPIO_PuPd  = GPIO_PuPd_NOPULL;
+	GPIO_Init(GPIOA, &g);
 }
 
 /*---- 寄存器读写（ACC / GYR 靠 CS 选通）----*/
@@ -122,24 +319,104 @@ bool bmi088_Init(void)
 	cs_gyr(0);
 	sck_l();
 
-	//软复位（ACC 0x7E / GYR 0x14）
-	acc_write_reg(0x7Eu, 0xB6u);
+	//诊断：先做引脚自检（上拉/下拉读数），再按 I2C 扫一遍（PS 悬空时芯片会应答）
+	bmi088_PinTest();
+	bmi088_I2cScan();
+	sck_l();
+
+	//BMI088 上电默认 I2C：CS 上升沿（SCK 保持高）切到 SPI；两种时序各做一次更保险
+	cs_acc(1);
+	(void)spi_write_byte(0x80u);
+	(void)spi_read_byte();
+	cs_acc(0);
+
+	sck_h();
+	cs_acc(1);
+	(void)spi_write_byte(0x80u);
+	(void)spi_read_byte();
+	sck_h();
+	cs_acc(0);
+
+	cs_gyr(1);
+	(void)spi_write_byte(0x80u);
+	(void)spi_read_byte();
+	cs_gyr(0);
+
+	sck_h();
+	cs_gyr(1);
+	(void)spi_write_byte(0x80u);
+	(void)spi_read_byte();
+	sck_h();
+	cs_gyr(0);
+	sck_l();
+
+	bmi088_DelayNop(20000u);
+
+	//先读芯片 ID：陀螺仪在线是可用前提；加速度计允许单独失效，不阻断初始化
+	for (i = 0u; i < 8u; i++)
+	{
+		s_accId = acc_read_reg(0x00u);
+		s_gyrId = gyr_read_reg(0x00u);
+
+		if ((s_accId == BMI088_ACC_ID) && (s_gyrId == BMI088_GYR_ID))
+		{
+			break;
+		}
+
+		bmi088_DelayNop(20000u);
+	}
+
+	bmi088AccOk = (s_accId == BMI088_ACC_ID) ? 1u : 0u;
+	bmi088Ok    = (s_gyrId == BMI088_GYR_ID) ? 1u : 0u;
+
+	if (bmi088Ok == 0u)
+	{
+		return false;		//陀螺仪都不在线：IMU 整体不可用
+	}
+
+	//陀螺仪：软复位 → 量程 ±2000°/s → 带宽 → 使能
 	gyr_write_reg(0x14u, 0xB6u);
-	for (i = 0u; i < 100000u; i++) { __NOP(); }	//约 30ms 等复位生效
-
-	//量程：ACC 0x41=0x00（±3g）、GYR 0x0F=0x00（±2000°/s）
-	acc_write_reg(0x41u, 0x00u);
+	bmi088_DelayNop(100000u);	//约 30ms 等复位生效
 	gyr_write_reg(0x0Fu, 0x00u);
-
-	//ODR / 带宽：ACC 0x40（1600Hz）、GYR 0x10（2000Hz / 230Hz）
-	acc_write_reg(0x40u, 0xA7u);
 	gyr_write_reg(0x10u, 0x02u);
-
-	//模式使能：ACC 0x7D=0x04、GYR 0x11=0x00
-	acc_write_reg(0x7Du, 0x04u);
 	gyr_write_reg(0x11u, 0x00u);
 
-	return (acc_read_reg(0x00u) == BMI088_ACC_ID) && (gyr_read_reg(0x00u) == BMI088_GYR_ID);
+	//加速度计：在线才配置（不在线时写寄存器无意义）
+	if (bmi088AccOk != 0u)
+	{
+		acc_write_reg(0x7Eu, 0xB6u);
+		bmi088_DelayNop(50000u);
+		acc_write_reg(0x41u, 0x00u);
+		acc_write_reg(0x40u, 0xA7u);
+		acc_write_reg(0x7Du, 0x04u);
+	}
+
+	//配置后再确认一次：陀螺仪必须仍在，加速度计按实际结果
+	s_accId = acc_read_reg(0x00u);
+	s_gyrId = gyr_read_reg(0x00u);
+	bmi088AccOk = (s_accId == BMI088_ACC_ID) ? 1u : 0u;
+	bmi088Ok    = (s_gyrId == BMI088_GYR_ID) ? 1u : 0u;
+
+	return (bmi088Ok != 0u) ? true : false;
+}
+
+/**
+ * @brief  读开机自检缓存的芯片 ID
+ * @param  accId 输出加速度计 ID（可为空）  gyrId 输出陀螺仪 ID（可为空）
+ * @note   只读缓存，不碰 SPI；供 OLED 显示，避免与控制环抢总线
+ * @author camelliahm
+ */
+void bmi088_GetId(uint8_t *accId, uint8_t *gyrId)
+{
+	if (accId != NULL)
+	{
+		*accId = s_accId;
+	}
+
+	if (gyrId != NULL)
+	{
+		*gyrId = s_gyrId;
+	}
 }
 
 /**

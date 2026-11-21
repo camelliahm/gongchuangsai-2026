@@ -3,7 +3,7 @@
 
 #include "stm32f4xx.h"
 
-//OLED 显示层：SSD1306 128x64 四针 I2C，软件模拟时序（不占用硬件 I2C、无需延时）
+//OLED 显示层：SSD1306 128x64 四针 I2C，软件模拟时序（不占用硬件 I2C；SCL 半周期约 1.2 µs）
 
 /*---- 软件 I2C 引脚：PB12/PB13（空闲普通 GPIO，避开硬件外设复用）----*/
 //⚠ 原 PB6/PB7 让给 CAN2；也不要用 PC6/PC7/PC8（舵机 PWM）、PB8/PB9（CAN1）
@@ -18,7 +18,9 @@
 #define OLED_LINE_NUM		(4u)	//8x16 字体下可显示 4 行
 #define OLED_COL_NUM		(16u)	//每行 16 个字符
 
-#define OLED_I2C_ADDR		(0x78u)	//SSD1306 从机地址（7 位 0x3C 左移 1 位）
+#define OLED_I2C_ADDR		(0x78u)	//SSD1306 从机地址（7 位 0x3C 左移 1 位）；0x7A 由探测自动切换
+
+extern __IO uint8_t oledComm;	//I2C 应答结果（0=无 1=0x78 2=0x7A），调试器可看
 
 #define OLED_REFRESH_MS		(200u)	//状态页刷新间隔：OLED 只是给人看，不必每周期刷
 

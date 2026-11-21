@@ -4,6 +4,8 @@
 #include "chassis_drive.h"
 #include "auxiliary.h"
 #include "input.h"
+#include "imu_filter.h"
+#include "bmi088.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -20,8 +22,27 @@
 
 //显存：按页组织，与 SSD1306 的寻址方式一致
 static uint8_t s_gram[OLED_PAGE_NUM][OLED_WIDTH];	//显存：按页组织，一页 8 行 × 128 列
+static uint8_t s_addr = OLED_I2C_ADDR;				//当前从机地址（探测后可能为 0x7A）
+
+__IO uint8_t oledComm;	//I2C 应答结果：0=两个地址都无应答 1=0x78 2=0x7A
 
 /*---- 软件 I2C 时序 -----------------------------------*/
+#define OLED_I2C_DLY_N		(20u)	//SCL 半周期空转次数：约 1.2 µs @168 MHz，对应 ~400 kHz
+
+/**
+ * @brief  I2C 半周期延时
+ * @note   纯空转，不依赖 SysTick；次数按 168 MHz 估，实测偏慢可减小
+ * @author camelliahm
+ */
+static void oled_I2cDelay(void)
+{
+	volatile uint32_t i;
+
+	for (i = 0u; i < OLED_I2C_DLY_N; i++)
+	{
+		__NOP();
+	}
+}
 
 /**
  * @brief  I2C 起始条件
@@ -30,9 +51,13 @@ static uint8_t s_gram[OLED_PAGE_NUM][OLED_WIDTH];	//显存：按页组织，一�
 static void oled_I2cStart(void)
 {
 	OLED_SDA_H();
+	oled_I2cDelay();
 	OLED_SCL_H();
+	oled_I2cDelay();
 	OLED_SDA_L();
+	oled_I2cDelay();
 	OLED_SCL_L();
+	oled_I2cDelay();
 }
 
 /**
@@ -42,29 +67,46 @@ static void oled_I2cStart(void)
 static void oled_I2cStop(void)
 {
 	OLED_SDA_L();
+	oled_I2cDelay();
 	OLED_SCL_H();
+	oled_I2cDelay();
 	OLED_SDA_H();
+	oled_I2cDelay();
 }
 
 /**
- * @brief  发送一个字节（第 9 个时钟不读应答）
+ * @brief  发送一个字节并读从机应答
+ * @param  b 待发送字节
+ * @retval 1 = 从机 ACK；0 = 无应答
  * @note   SCL 全由主机驱动，被任务打断只会变慢不会出错，故不需要临界区
  * @author camelliahm
  */
-static void oled_I2cSendByte(uint8_t b)
+static uint8_t oled_I2cSendByte(uint8_t b)
 {
 	uint8_t i;
+	uint8_t ack;
 
 	for (i = 0u; i < 8u; i++)
 	{
 		if ((b & 0x80u) != 0u) { OLED_SDA_H(); } else { OLED_SDA_L(); }
 		b = (uint8_t)(b << 1);
+		oled_I2cDelay();
 		OLED_SCL_H();
+		oled_I2cDelay();
 		OLED_SCL_L();
+		oled_I2cDelay();
 	}
 
+	//第 9 个时钟：释放 SDA，读从机是否拉低
+	OLED_SDA_H();
+	oled_I2cDelay();
 	OLED_SCL_H();
+	oled_I2cDelay();
+	ack = (GPIO_ReadInputDataBit(OLED_SDA_PORT, OLED_SDA_PIN) == Bit_RESET) ? 1u : 0u;
 	OLED_SCL_L();
+	oled_I2cDelay();
+
+	return ack;
 }
 
 /**
@@ -74,9 +116,9 @@ static void oled_I2cSendByte(uint8_t b)
 static void oled_WriteCmd(uint8_t cmd)
 {
 	oled_I2cStart();
-	oled_I2cSendByte(OLED_I2C_ADDR);
-	oled_I2cSendByte(0x00u);			//控制字节：命令
-	oled_I2cSendByte(cmd);
+	(void)oled_I2cSendByte(s_addr);
+	(void)oled_I2cSendByte(0x00u);			//控制字节：命令
+	(void)oled_I2cSendByte(cmd);
 	oled_I2cStop();
 }
 
@@ -126,11 +168,11 @@ void oled_Refresh(void)
 		oled_SetWindow(page, 0u);
 
 		oled_I2cStart();
-		oled_I2cSendByte(OLED_I2C_ADDR);
-		oled_I2cSendByte(0x40u);		//控制字节：数据
+		(void)oled_I2cSendByte(s_addr);
+		(void)oled_I2cSendByte(0x40u);		//控制字节：数据
 		for (x = 0u; x < OLED_WIDTH; x++)
 		{
-			oled_I2cSendByte(s_gram[page][x]);
+			(void)oled_I2cSendByte(s_gram[page][x]);
 		}
 		oled_I2cStop();
 	}
@@ -346,6 +388,43 @@ void oled_ShowManual(void)
 		oled_ShowString(4u, 1u, "DEC<  INC>");
 		break;
 
+	case MANUAL_GYRO:
+	{
+		float gyr[3];
+		float euler[3];
+		float yawDeg;
+		uint8_t aid;
+		uint8_t gid;
+
+		bmi088_GetId(&aid, &gid);	//开机自检缓存的 ID：正常 ACC=30、GYR=15
+		imu_filter_GetGyr(gyr);		//控制环滤波后的角速度（0.1 °/s 显示）
+		imu_filter_GetEuler(euler);	//陀螺仪积分的 yaw（rad）
+
+		yawDeg = euler[0] * 57.29578f;
+		while (yawDeg > 180.0f)  { yawDeg -= 360.0f; }
+		while (yawDeg < -180.0f) { yawDeg += 360.0f; }
+
+		//第 1 行：两颗 ID + 积分航向（度，±180）
+		oled_ShowString(1u, 1u, "ID");
+		oled_ShowNum(1u, 4u, aid, 3u);
+		oled_ShowNum(1u, 8u, gid, 3u);
+		oled_ShowString(1u, 11u, "Y");
+		oled_ShowNum(1u, 12u, (int32_t)yawDeg, 4u);
+
+		//第 2 行：I2C 扫描掩码 + GX
+		oled_ShowString(2u, 1u, "I");
+		oled_ShowNum(2u, 2u, (int32_t)bmi088I2cMask, 2u);
+		oled_ShowString(2u, 6u, "GX");
+		oled_ShowNum(2u, 9u, (int32_t)(gyr[0] * 572.9578f), 5u);
+
+		oled_ShowString(3u, 1u, "GY");
+		oled_ShowNum(3u, 4u, (int32_t)(gyr[1] * 572.9578f), 5u);
+
+		oled_ShowString(4u, 1u, "GZ");
+		oled_ShowNum(4u, 4u, (int32_t)(gyr[2] * 572.9578f), 5u);
+		break;
+	}
+
 	default:
 		break;
 	}
@@ -354,8 +433,91 @@ void oled_ShowManual(void)
 }
 
 /**
- * @brief  初始化（GPIO、上电时序、SSD1306 配置、清屏）
- * @note   上电延时用空循环，不依赖 SysTick，故调度器启动前后都能调用
+ * @brief  探测从机是否应答
+ * @param  addr 8 位写地址（如 0x78）
+ * @retval 1 = 有 ACK
+ * @note   只发地址字节，不读写数据；用于开机 / 热插拔时确认通信
+ * @author camelliahm
+ */
+static uint8_t oled_Probe(uint8_t addr)
+{
+	uint8_t ok;
+
+	oled_I2cStart();
+	ok = oled_I2cSendByte(addr);
+	oled_I2cStop();
+
+	return ok;
+}
+
+/**
+ * @brief  SSD1306 上电配置序列
+ * @note   须在探测到应答之后调用
+ * @author camelliahm
+ */
+static void oled_Config(void)
+{
+	oled_WriteCmd(0xAE);		//关显示
+	oled_WriteCmd(0xD5);		//时钟分频 / 振荡频率
+	oled_WriteCmd(0x80);
+	oled_WriteCmd(0xA8);		//多路复用率
+	oled_WriteCmd(0x3F);
+	oled_WriteCmd(0xD3);		//显示偏移
+	oled_WriteCmd(0x00);
+	oled_WriteCmd(0x40);		//起始行
+	oled_WriteCmd(0xA1);		//左右方向：正常
+	oled_WriteCmd(0xC8);		//上下方向：正常
+	oled_WriteCmd(0xDA);		//COM 引脚配置
+	oled_WriteCmd(0x12);
+	oled_WriteCmd(0x81);		//对比度
+	oled_WriteCmd(0xCF);
+	oled_WriteCmd(0xD9);		//预充电周期
+	oled_WriteCmd(0xF1);
+	oled_WriteCmd(0xDB);		//VCOMH 电压
+	oled_WriteCmd(0x30);
+	oled_WriteCmd(0xA4);		//输出跟随显存
+	oled_WriteCmd(0xA6);		//正常显示（非反色）
+	oled_WriteCmd(0x8D);		//电荷泵
+	oled_WriteCmd(0x14);
+	oled_WriteCmd(0xAF);		//开显示
+}
+
+/**
+ * @brief  探测 + 配置
+ * @retval 1 = 通信成功（oledComm 已置 1/2）；0 = 两个地址都无应答
+ * @note   先试 0x78，再试 0x7A；成功与否写在全局 oledComm 上，调试器可读
+ * @author camelliahm
+ */
+static uint8_t oled_Startup(void)
+{
+	s_addr = (uint8_t)OLED_I2C_ADDR;
+
+	if (oled_Probe(s_addr) != 0u)
+	{
+		oledComm = 1u;
+	}
+	else if (oled_Probe((uint8_t)(OLED_I2C_ADDR | 0x02u)) != 0u)
+	{
+		s_addr   = (uint8_t)(OLED_I2C_ADDR | 0x02u);
+		oledComm = 2u;
+	}
+	else
+	{
+		oledComm = 0u;
+		return 0u;
+	}
+
+	oled_Config();
+	oled_Clear();
+	oled_Refresh();
+
+	return 1u;
+}
+
+/**
+ * @brief  初始化（GPIO、上电时序、探测、SSD1306 配置）
+ * @note   上电延时用空循环，不依赖 SysTick，故调度器启动前后都能调用；
+ *         没探到应答也照常返回，由 oled_Step() 每秒重试一次
  * @author camelliahm
  */
 void oled_Init(void)
@@ -385,42 +547,28 @@ void oled_Init(void)
 	OLED_SCL_H();
 	OLED_SDA_H();
 
-	oled_WriteCmd(0xAE);		//关显示
-	oled_WriteCmd(0xD5);		//时钟分频 / 振荡频率
-	oled_WriteCmd(0x80);
-	oled_WriteCmd(0xA8);		//多路复用率
-	oled_WriteCmd(0x3F);
-	oled_WriteCmd(0xD3);		//显示偏移
-	oled_WriteCmd(0x00);
-	oled_WriteCmd(0x40);		//起始行
-	oled_WriteCmd(0xA1);		//左右方向：正常
-	oled_WriteCmd(0xC8);		//上下方向：正常
-	oled_WriteCmd(0xDA);		//COM 引脚配置
-	oled_WriteCmd(0x12);
-	oled_WriteCmd(0x81);		//对比度
-	oled_WriteCmd(0xCF);
-	oled_WriteCmd(0xD9);		//预充电周期
-	oled_WriteCmd(0xF1);
-	oled_WriteCmd(0xDB);		//VCOMH 电压
-	oled_WriteCmd(0x30);
-	oled_WriteCmd(0xA4);		//输出跟随显存
-	oled_WriteCmd(0xA6);		//正常显示（非反色）
-	oled_WriteCmd(0x8D);		//电荷泵
-	oled_WriteCmd(0x14);
-	oled_WriteCmd(0xAF);		//开显示
-
-	oled_Clear();
-	oled_Refresh();
+	(void)oled_Startup();
 }
 
 /**
  * @brief  周期调用：按 OLED_REFRESH_MS 限速刷新，手动模式刷手动页、其余刷状态页
+ * @note   还没探到应答时，每秒重试一次探测 + 初始化（方便边接线边看）
  * @author camelliahm
  */
 void oled_Step(void)
 {
 	static uint32_t s_last;	//上次刷新时刻（静态，跨调用保留）
 	uint32_t now = xTaskGetTickCount();
+
+	if (oledComm == 0u)
+	{
+		if ((now - s_last) >= pdMS_TO_TICKS(1000u))
+		{
+			s_last = now;
+			(void)oled_Startup();
+		}
+		return;
+	}
 
 	if ((now - s_last) >= pdMS_TO_TICKS(OLED_REFRESH_MS))
 	{

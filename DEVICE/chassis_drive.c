@@ -368,11 +368,22 @@ static void chassis_UpdateOdom(void)
 		float gyr[3], gyrYawDeg, dt;
 
 		dt = (float)CHASSIS_CTRL_PERIOD_MS / 1000.0f;
-		bmi088_ReadGyrRad(gyr);
-		gyrYawDeg = IMU_YAW_SIGN * gyr[2] * (180.0f / 3.14159265f);	//rad/s → 度/s
-		chassisDrive.odomYawCont =
-			(1.0f - CHASSIS_YAW_FUSION_GAMMA) * (chassisDrive.odomYawCont + gyrYawDeg * dt)
-			+ CHASSIS_YAW_FUSION_GAMMA * (chassisDrive.odomYawCont + dyaw);
+
+		if (bmi088Ok != 0u)
+		{
+			//用 imu_filter 低通后的角速度：滤掉噪声，同时避免同一周期重复读 SPI
+			imu_filter_GetGyr(gyr);
+			gyrYawDeg = IMU_YAW_SIGN * gyr[2] * (180.0f / 3.14159265f);	//rad/s → 度/s
+			chassisDrive.odomYawCont =
+				(1.0f - CHASSIS_YAW_FUSION_GAMMA) * (chassisDrive.odomYawCont + gyrYawDeg * dt)
+				+ CHASSIS_YAW_FUSION_GAMMA * (chassisDrive.odomYawCont + dyaw);
+		}
+		else
+		{
+			/* IMU 不在线：退回纯里程计航向。
+			 * 若仍按融合公式算，陀螺仪读 0 会把 Δyaw 压到 γ 倍，转向反馈近乎冻结 */
+			chassisDrive.odomYawCont += dyaw;
+		}
 	}
 
 	//归一化副本：内部三角函数近似与对外显示用

@@ -71,6 +71,7 @@ typedef enum {
 	MANUAL_JAW,			//夹爪开合
 	MANUAL_ROT,			//旋转轴（三档循环）
 	MANUAL_TRAY,		//物料盘（三槽循环）
+	MANUAL_GYRO,		//只读：陀螺仪/加速度计读数（不动作，仅供测试）
 	MANUAL_OBJ_NUM
 } ManualObj_t;
 
