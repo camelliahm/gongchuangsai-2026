@@ -27,22 +27,32 @@ uint16_t screen_Num(const char *obj, int32_t val);
 uint16_t screen_Page(uint8_t pageId);
 
 /*---- 上屏内容（任务码 / 任务统计）----*/
-/* ⚠ 下面四个控件名是占位值：按 TJC 工程里的实际控件名改这里即可，代码不必动 */
+/* ⚠ 两页各用同名控件：TJC 指令只作用于当前页，靠 page 切换区分，所以控件名可以重名 */
 
-#define SCREEN_OBJ_TASK		"t0"	//任务码文本框控件名
-#define SCREEN_OBJ_GET		"t1"	//抓取次数文本框控件名，显示"成功/总数"
-#define SCREEN_OBJ_PUT		"t2"	//放置次数文本框控件名，显示"成功/总数"
-#define SCREEN_OBJ_ERR		"t3"	//失败次数文本框控件名，显示"抓错/放错"
-#define SCREEN_SHOW_ERR		(1u)	//1 = 上屏失败次数；屏上没有该控件时置 0
+#define SCREEN_PAGE_TASK	(0u)	//任务码页
+#define SCREEN_PAGE_STAT	(1u)	//统计页
 
-/* ⚠ 下面四个函数各发一条屏指令（阻塞约 6 ms），需要摊开时由调用方一次调一个 */
-//任务码上屏：原文照抄（如 "156123516231"）；空指针按空串处理
+#define SCREEN_OBJ_TASK_A	"t0"	//任务码页：第一行
+#define SCREEN_OBJ_TASK_B	"t1"	//任务码页：第二行
+#define SCREEN_OBJ_GET		"t0"	//统计页：抓取次数（与任务码页同名，不同页）
+#define SCREEN_OBJ_PUT		"t1"	//统计页：放置次数
+#define SCREEN_OBJ_ERR		"t2"	//统计页：失败次数
+#define SCREEN_SHOW_ERR		(0u)	//1 = 上屏失败次数；统计页没画该控件时置 0
+
+#define SCREEN_LABEL_GET	"抓取"	//抓取行前缀（UTF-8，须含在字库字符集里）
+#define SCREEN_LABEL_PUT	"放置"	//放置行前缀
+
+#define SCREEN_TASK_GROUP_LEN	(3u)	//任务码每组位数，组间插 '+'
+#define SCREEN_TASK_LINE_NUM	(2u)	//任务码行数，每行两组
+
+/* ⚠ 每个函数发 1~2 条屏指令（每条阻塞约 2 ms），须在任务上下文调用 */
+//任务码上屏：抽出数字每 3 位插 '+'，分两行发（"156+123" / "516+231"）
 void screen_ShowTask(const char *code);
 
-//抓取次数上屏：显示"成功/总数"
+//抓取次数上屏：显示"抓取成功/总数"
 void screen_ShowGet(uint8_t ok, uint8_t tot);
 
-//放置次数上屏：显示"成功/总数"
+//放置次数上屏：显示"放置成功/总数"
 void screen_ShowPut(uint8_t ok, uint8_t tot);
 
 //失败次数上屏：显示"抓错/放错"；SCREEN_SHOW_ERR 为 0 时本函数空转

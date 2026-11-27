@@ -1,5 +1,6 @@
 #include "lift_axis.h"
 #include "Emm_V5.h"
+#include "input.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -88,11 +89,32 @@ void lift_ClearOnline(void)
 	lift.online = 0;
 }
 
+/**
+ * @brief  判断当前状态是否允许升降轴动作
+ * @retval true-允许 false-拒绝
+ * @note   自动流程只在 READY/RUNNING 下发命令；IDLE 下额外放行手动模式（台架调试）
+ * @author camelliahm
+ */
+static bool lift_StateAllowed(void)
+{
+	if ((chassis.state == CHS_READY) || (chassis.state == CHS_RUNNING))
+	{
+		return true;
+	}
+
+	if ((chassis.state == CHS_IDLE) && (input_ManualActive() != 0u))
+	{
+		return true;
+	}
+
+	return false;
+}
+
 bool lift_MoveTo(int32_t clk, uint8_t dir, uint16_t vel, uint8_t acc)
 {
 	(void)dir;	//方向由 target 与 pos 决定，dir 参数保留是为了兼容帧格式
 
-	if ((chassis.state != CHS_READY) && (chassis.state != CHS_RUNNING))
+	if (lift_StateAllowed() == false)
 	{
 		return false;
 	}
@@ -105,7 +127,7 @@ bool lift_MoveBy(int32_t delta, uint16_t vel, uint8_t acc)
 {
 	int32_t target;
 
-	if ((chassis.state != CHS_READY) && (chassis.state != CHS_RUNNING))
+	if (lift_StateAllowed() == false)
 	{
 		return false;
 	}
@@ -163,7 +185,12 @@ bool lift_MoveToMM(float mm, uint16_t vel, uint8_t acc)
  */
 bool lift_MoveByMM(float deltaMM, uint16_t vel, uint8_t acc)
 {
-	return lift_MoveToMM(lift_GetHeightMM() + deltaMM, vel, acc);
+	float base;
+
+	//运动中以上一次目标为基准，连按才能累加；停稳后用实测高度，避免误差累积
+	base = (lift.moving != 0u) ? LIFT_PULSE_TO_MM(lift.target) : lift_GetHeightMM();
+
+	return lift_MoveToMM(base + deltaMM, vel, acc);
 }
 
 /**
@@ -363,9 +390,21 @@ static void lift_BootZero(void)
  */
 void lift_Step(void)
 {
+	static uint32_t lastArmTick = 0;
+
 	lift_BootZero();
 	lift_Watchdog();
 	lift_CheckArrive();
+
+	//反馈超过 500 ms 没来就重发一次“定时上报”，避免上报被驱动器丢掉后一直无数据
+	if ((xTaskGetTickCount() - lift.lastTick) > pdMS_TO_TICKS(500))
+	{
+		if ((xTaskGetTickCount() - lastArmTick) > pdMS_TO_TICKS(500))
+		{
+			lastArmTick = xTaskGetTickCount();
+			lift_EnableFeedback();
+		}
+	}
 }
 
 /**

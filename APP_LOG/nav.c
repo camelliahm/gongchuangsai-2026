@@ -492,6 +492,12 @@ static void nav_Begin(void)
 	s_nav.seg  = 0u;
 	s_nav.hold = 0u;
 
+	//每轮启动清零统计：屏上只在回到启停区才刷新，本轮清零不会被看到
+	s_nav.okGet  = 0u;
+	s_nav.okPut  = 0u;
+	s_nav.errGet = 0u;
+	s_nav.errPut = 0u;
+
 	if (s_nav.map[0].type == NAV_SEG_END)
 	{
 		s_nav.state = NAV_DONE;

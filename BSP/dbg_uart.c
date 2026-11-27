@@ -5,6 +5,7 @@
 #include "contract.h"
 #include "nav.h"
 #include "chassis_drive.h"
+#include "imu_filter.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -14,7 +15,7 @@
  * 命令帧：'#' 开头、'\n' 结束，回 $ACK,<命令> 或 $NAK,<命令>
  *         #M0 底盘测试表 / #M1 找路测试表 / #M9 正式表（仅 IDLE/READY 生效）
  *         #P 立即发一帧 / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率
- *         #A 切匿名协议帧 / #V 切回 VOFA 文本帧（上电默认文本） */
+ *         #A 切匿名协议帧 / #E 切 JustFloat 欧拉角（VOFA+ cube）/ #V 切回文本帧（上电默认文本） */
 
 /*---- 参数 ----------------------------------------*/
 #define DBG_BAUD			(115200u)				//波特率
@@ -44,7 +45,7 @@ static uint32_t s_rxTick;						//最近一次收到字节的 tick
 static uint16_t s_seq;							//遥测帧序号
 static uint32_t s_txTick;						//上一帧遥测的 tick
 static uint32_t s_periodMs = DBG_PERIOD_DEF_MS;	//遥测周期(ms)，由 #R 改写
-static uint8_t  s_anoMode;						//1 = 匿名协议帧，0 = VOFA 文本帧
+static uint8_t  s_mode;							//0 = VOFA 文本帧 1 = 匿名 V8 帧 2 = 欧拉 JustFloat
 
 /*---- 中断服务：收一个字节进环形缓冲 ----------------------------------------*/
 
@@ -348,14 +349,79 @@ static void dbg_SendAno(void)
 }
 
 /**
+ * @brief  追加一个小端 float（4 字节）
+ * @param  buf 目标缓冲  pos 写入位置（调用后前移 4）
+ * @author camelliahm
+ */
+static void dbg_PutFloat(uint8_t *buf, uint8_t *pos, float v)
+{
+	union {
+		float   f;
+		uint8_t b[4];
+	} u;
+
+	u.f = v;
+
+	buf[*pos] = u.b[0]; (*pos)++;
+	buf[*pos] = u.b[1]; (*pos)++;
+	buf[*pos] = u.b[2]; (*pos)++;
+	buf[*pos] = u.b[3]; (*pos)++;
+}
+
+/**
+ * @brief  按 VOFA+ JustFloat 格式发一帧欧拉角
+ * @note   3 个 float（roll / pitch / yaw，单位度）+ 帧尾 00 00 80 7F；
+ *         上位机协议选 JustFloat，cube 控件用欧拉角模式绑 I0/I1/I2
+ * @author camelliahm
+ */
+static void dbg_SendEuler(void)
+{
+	float   e[3];
+	float   roll;
+	float   pitch;
+	float   yaw;
+	uint8_t b[16];
+	uint8_t n = 0u;
+	uint8_t i;
+
+	imu_filter_GetEuler(e);
+
+	roll  = e[2] * 57.29578f;
+	pitch = e[1] * 57.29578f;
+	yaw   = e[0] * 57.29578f;
+
+	//折到 ±180°：cube 按欧拉角显示，连续累加过 180° 后会看起来"转多/转少"
+	while (yaw > 180.0f)  { yaw -= 360.0f; }
+	while (yaw < -180.0f) { yaw += 360.0f; }
+
+	dbg_PutFloat(b, &n, roll);
+	dbg_PutFloat(b, &n, pitch);
+	dbg_PutFloat(b, &n, yaw);
+
+	b[n++] = 0x00u;
+	b[n++] = 0x00u;
+	b[n++] = 0x80u;
+	b[n++] = 0x7Fu;
+
+	for (i = 0u; i < n; i++)
+	{
+		dbg_PutChar((char)b[i]);
+	}
+}
+
+/**
  * @brief  按当前模式发一帧遥测
  * @author camelliahm
  */
 static void dbg_SendFrame(void)
 {
-	if (s_anoMode != 0u)
+	if (s_mode == 1u)
 	{
 		dbg_SendAno();
+	}
+	else if (s_mode == 2u)
+	{
+		dbg_SendEuler();
 	}
 	else
 	{
@@ -419,12 +485,17 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 		break;
 
 	case 'A':
-		s_anoMode = 1u;		//切匿名 V8 帧（0xF1 XY + 0xF2 状态）
+		s_mode = 1u;		//切匿名 V8 帧（0xF1 XY + 0xF2 状态）
+		ok = 1u;
+		break;
+
+	case 'E':
+		s_mode = 2u;		//切 VOFA+ JustFloat：3 个 float（roll/pitch/yaw，度）
 		ok = 1u;
 		break;
 
 	case 'V':
-		s_anoMode = 0u;		//切回 VOFA 文本帧
+		s_mode = 0u;		//切回 VOFA 文本帧
 		ok = 1u;
 		break;
 

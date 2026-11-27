@@ -34,12 +34,6 @@ __IO Chassis_t chassis;	//全局黑板：跨层共享的底盘状态
 #define CHASSIS_STATE_WAIT_MS	(CHASSIS_UI_PERIOD_MS)
 #endif
 
-//待上屏项：一个刷新周期只发一条，把连发的阻塞摊到多个周期
-#define UI_PEND_TASK			(1u << 0)	//任务码待上屏
-#define UI_PEND_GET				(1u << 1)	//抓取次数待上屏
-#define UI_PEND_PUT				(1u << 2)	//放置次数待上屏
-#define UI_PEND_ERR				(1u << 3)	//失败次数待上屏
-
 typedef struct {
 	ChassisEvent_t ev;	//事件码
 	uint32_t       param;	//事件参数
@@ -425,97 +419,58 @@ static uint8_t contract_StrSame(const char *a, const char *b)
 }
 
 /**
- * @brief  上屏刷新：与屏上当前内容比较，有差异才登记；每个周期最多发一条
- * @note   只在本任务上下文调用。屏指令是阻塞发送（115200 下最长约 6 ms），
- *         故不放进 5 ms 控制环；连发多条会拖住事件消费，故摊到多个超时周期
+ * @brief  上屏刷新：任务码有变化才整页重画
+ * @note   只在本任务上下文调用。屏指令是阻塞发送（每条约 2 ms），故不放进 5 ms 控制环；
+ *         统计不在这里刷，见 contract_UiShowStat()
  * @author camelliahm
  */
 static void contract_UiStep(void)
 {
-	static uint8_t    inited;							//1 = 初值已上屏过
-	static uint8_t    pend;								//待上屏项位图（UI_PEND_*）
-	static char       pendCode[VISION_TASK_CODE_MAX];	//待上屏的任务码
-	static NavStats_t pendStat;							//待上屏的统计
-	static char       lastCode[VISION_TASK_CODE_MAX];	//屏上当前的任务码
-	static NavStats_t lastStat;							//屏上当前的统计
-	char              code[VISION_TASK_CODE_MAX];
-	NavStats_t        st;
-	uint8_t           n;
-	uint8_t           i;
+	static char lastCode[VISION_TASK_CODE_MAX];	//屏上当前显示的任务码
+	char        code[VISION_TASK_CODE_MAX];		//本周期读到的任务码
+	uint8_t     n;								//任务码字符数，0 = 尚未取到
+	uint8_t     i;
 
 	dbg_uart_Step();	//无线调试通道：命令解析 + 按周期发遥测（阻塞发送，故放本任务）
 
-	nav_GetStats(&st);
 	n = nav_GetTaskCode(code, (uint8_t)sizeof(code));
 
-	//与屏上值比较：有差异才登记；首次无条件登记，把 0/12 的初值刷上去
 	//没有任务码时不动，避免把屏上已有显示清空
-	if ((n > 0u) && (contract_StrSame(code, lastCode) == 0u))
+	if ((n == 0u) || (contract_StrSame(code, lastCode) != 0u))
 	{
-		for (i = 0u; i < (uint8_t)sizeof(pendCode); i++)
+		return;
+	}
+
+	//先切回任务码页（上一轮结束时停在统计页），再整块重画两行
+	(void)screen_Page(SCREEN_PAGE_TASK);
+	screen_ShowTask(code);
+
+	for (i = 0u; i < (uint8_t)sizeof(lastCode); i++)
+	{
+		lastCode[i] = code[i];
+		if (code[i] == '\0')
 		{
-			pendCode[i] = code[i];
-			if (code[i] == '\0')
-			{
-				break;
-			}
+			break;
 		}
-		pend |= UI_PEND_TASK;
 	}
+}
 
-	if ((inited == 0u) || (st.okGet != lastStat.okGet))
-	{
-		pendStat.okGet = st.okGet;
-		pend |= UI_PEND_GET;
-	}
-	if ((inited == 0u) || (st.okPut != lastStat.okPut))
-	{
-		pendStat.okPut = st.okPut;
-		pend |= UI_PEND_PUT;
-	}
-	if ((inited == 0u) || (st.errGet != lastStat.errGet) || (st.errPut != lastStat.errPut))
-	{
-		pendStat.errGet = st.errGet;
-		pendStat.errPut = st.errPut;
-		pend |= UI_PEND_ERR;
-	}
+/**
+ * @brief  任务统计上屏：切到统计页并刷新抓取 / 放置（必要时失败）
+ * @param  无
+ * @note   只在回到启停区时调用一次；须在 nav_Reset() 之前调用，否则 NAV_DONE 已被清掉
+ * @author camelliahm
+ */
+static void contract_UiShowStat(void)
+{
+	NavStats_t st;
 
-	inited = 1u;
+	nav_GetStats(&st);
 
-	//每周期只发一条：任务码 → 抓取 → 放置 → 失败；发完即记屏上现状并清位
-	if ((pend & UI_PEND_TASK) != 0u)
-	{
-		screen_ShowTask(pendCode);
-
-		for (i = 0u; i < (uint8_t)sizeof(lastCode); i++)
-		{
-			lastCode[i] = pendCode[i];
-			if (pendCode[i] == '\0')
-			{
-				break;
-			}
-		}
-		pend &= (uint8_t)~UI_PEND_TASK;
-	}
-	else if ((pend & UI_PEND_GET) != 0u)
-	{
-		screen_ShowGet(pendStat.okGet, (uint8_t)NAV_STAT_GET_TOTAL);
-		lastStat.okGet = pendStat.okGet;
-		pend &= (uint8_t)~UI_PEND_GET;
-	}
-	else if ((pend & UI_PEND_PUT) != 0u)
-	{
-		screen_ShowPut(pendStat.okPut, (uint8_t)NAV_STAT_PUT_TOTAL);
-		lastStat.okPut = pendStat.okPut;
-		pend &= (uint8_t)~UI_PEND_PUT;
-	}
-	else if ((pend & UI_PEND_ERR) != 0u)
-	{
-		screen_ShowErr(pendStat.errGet, pendStat.errPut);
-		lastStat.errGet = pendStat.errGet;
-		lastStat.errPut = pendStat.errPut;
-		pend &= (uint8_t)~UI_PEND_ERR;
-	}
+	(void)screen_Page(SCREEN_PAGE_STAT);
+	screen_ShowGet(st.okGet, (uint8_t)NAV_STAT_GET_TOTAL);
+	screen_ShowPut(st.okPut, (uint8_t)NAV_STAT_PUT_TOTAL);
+	screen_ShowErr(st.errGet, st.errPut);
 }
 
 /**
@@ -538,11 +493,12 @@ void contract_StateTask(void *pvParameters)
 			contract_Step(msg.ev, msg.param);
 		}
 
-		//任务跑完自动收尾：减速停稳后停在 READY，再自动断使能回 IDLE，
+		//任务跑完自动收尾：先把最终统计刷上屏，再断使能回 IDLE，
 		//形成"摁键启动 → 跑完回 IDLE"的闭环，车可推动摆下一轮料
 		if ((chassis.state == CHS_READY) && (nav_GetState() == NAV_DONE))
 		{
-			nav_Reset();	//先复位导航，避免下一轮摁键在 READY 期间再次触发本收尾
+			contract_UiShowStat();	//须在 nav_Reset() 之前：复位后 NAV_DONE 就没了
+			nav_Reset();			//先复位导航，避免下一轮摁键在 READY 期间再次触发本收尾
 			contract_PostEvent(EV_DISABLE, 0);
 		}
 

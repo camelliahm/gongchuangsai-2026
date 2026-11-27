@@ -175,8 +175,8 @@ void aux_Step(void)
 
 /**
  * @brief  手动调参动作分派：消费 input 的手动意图，转调升降轴/夹持机构
- * @note   只在 IDLE / READY 下受理；旋转轴三档、物料盘三槽循环，夹爪二值，
- *         升降轴按 KEY_MANUAL_LIFT_STEP_MM 单步相对位移（不破坏零点基准）。
+ * @note   只在 IDLE / READY 下受理；旋转轴 / 物料盘逐级换档，到端点只回中间档、
+ *         不跨档直扫；升降轴按 KEY_MANUAL_LIFT_STEP_MM 单步相对位移（不破坏零点基准）。
  *         由 contract_ControlStep() 在 input_Step() 之后调用
  * @author camelliahm
  */
@@ -210,6 +210,15 @@ void aux_ManualStep(void)
 		lift_SetZero();
 		return;
 
+	case MANUAL_ACT_ENTER:
+		//进入手动模式：给升降轴补使能并打开定时位置上报（按键时就不再插这条命令）
+		if (obj == MANUAL_LIFT)
+		{
+			lift_SetEnable(true);
+			lift_EnableFeedback();
+		}
+		return;
+
 	case MANUAL_ACT_NEXT:		//切对象：OLED 已由对象索引选页，这里无需动作
 	default:					//ENTER / EXIT / NEXT 无需机构动作
 		return;
@@ -218,6 +227,7 @@ void aux_ManualStep(void)
 	switch (obj)
 	{
 	case MANUAL_LIFT:
+		//使能与上报已在进入手动时发过，这里只发位置命令
 		lift_MoveByMM((act == MANUAL_ACT_INC) ? KEY_MANUAL_LIFT_STEP_MM : -KEY_MANUAL_LIFT_STEP_MM,
 					  LIFT_VEL_DEFAULT, LIFT_ACC_DEFAULT);
 		break;
@@ -228,7 +238,7 @@ void aux_ManualStep(void)
 
 	case MANUAL_ROT:
 	{
-		//三档循环：0° → 90° → 180° → 0°
+		//三档逐级切换：0° ↔ 90° ↔ 180°，到端点只回中间档
 		float now = grip.rotNow;
 		float tgt;
 
@@ -236,13 +246,13 @@ void aux_ManualStep(void)
 		{
 			if (now < GRIP_ROT_SAFE_DEG - GRIP_ROT_TOL_DEG)			tgt = GRIP_ROT_SAFE_DEG;
 			else if (now < GRIP_ROT_PLACE_DEG - GRIP_ROT_TOL_DEG)	tgt = GRIP_ROT_PLACE_DEG;
-			else													tgt = GRIP_ROT_PICK_DEG;
+			else													tgt = GRIP_ROT_SAFE_DEG;	//180 → 90
 		}
 		else
 		{
 			if (now > GRIP_ROT_SAFE_DEG + GRIP_ROT_TOL_DEG)			tgt = GRIP_ROT_SAFE_DEG;
 			else if (now > GRIP_ROT_PICK_DEG + GRIP_ROT_TOL_DEG)	tgt = GRIP_ROT_PICK_DEG;
-			else													tgt = GRIP_ROT_PLACE_DEG;
+			else													tgt = GRIP_ROT_SAFE_DEG;	//0 → 90
 		}
 
 		grip_RotTo(tgt);
@@ -251,7 +261,7 @@ void aux_ManualStep(void)
 
 	case MANUAL_TRAY:
 	{
-		//三槽循环：1 → 2 → 3 → 1
+		//三槽逐级切换：1 ↔ 2 ↔ 3，到端点只回中间槽
 		uint8_t pos = 1u;	//缺省回槽位一
 
 		if (grip.trayNow >= GRIP_TRAY_POS2_DEG - GRIP_TRAY_TOL_DEG)	pos = 2u;
@@ -259,11 +269,11 @@ void aux_ManualStep(void)
 
 		if (act == MANUAL_ACT_INC)
 		{
-			pos = (pos % GRIP_TRAY_POS_NUM) + 1u;
+			pos = (pos < GRIP_TRAY_POS_NUM) ? (uint8_t)(pos + 1u) : (uint8_t)(GRIP_TRAY_POS_NUM - 1u);	//3 → 2
 		}
 		else
 		{
-			pos = (pos == 1u) ? GRIP_TRAY_POS_NUM : (pos - 1u);
+			pos = (pos > 1u) ? (uint8_t)(pos - 1u) : 2u;	//1 → 2
 		}
 
 		grip_TrayTo(pos);

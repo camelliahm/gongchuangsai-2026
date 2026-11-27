@@ -40,7 +40,7 @@ void oled_ShowNum(uint8_t line, uint8_t col, int32_t num, uint8_t len);
 //组装整车状态页并刷新（读 chassis / chassisDrive / chassisMotor / lift）
 void oled_ShowStatus(void);
 
-//组装手动调参页并刷新（读 input 手动对象 + lift / grip 实时状态）
+//组装手动调参页并刷新（读 input 手动对象 + lift / grip 实时状态；舵机档位前 '*' 标当前档）
 void oled_ShowManual(void);
 
 //周期调用：限速刷新状态页。暂未接入控制环

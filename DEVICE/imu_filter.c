@@ -31,7 +31,7 @@ void imu_filter_Init(void)
 /**
  * @brief  喂入原始数据并更新姿态
  * @param  gyr   陀螺仪角速度（rad/s，3 轴）
- * @param  acc   加速度计比力（m/s²，3 轴）
+ * @param  acc   加速度计比力（m/s²，3 轴）；传 NULL 表示加速度计离线，只做陀螺积分
  * @param  euler 输出欧拉角（rad，yaw/pitch/roll）
  * @note   输入由 bmi088_ReadGyrRad / ReadAccMss 提供；dt 用 tick 差值自算，自适应任务抢占抖动
  * @author camelliahm
@@ -61,33 +61,39 @@ void imu_filter_Update(float gyr[3], float acc[3], float euler[3])
 	s_lpf_gyr[0] += IMU_LPF_ALPHA_GYR * (gyr[0] - s_lpf_gyr[0]);
 	s_lpf_gyr[1] += IMU_LPF_ALPHA_GYR * (gyr[1] - s_lpf_gyr[1]);
 	s_lpf_gyr[2] += IMU_LPF_ALPHA_GYR * (gyr[2] - s_lpf_gyr[2]);
-	s_lpf_acc[0] += IMU_LPF_ALPHA_ACC * (acc[0] - s_lpf_acc[0]);
-	s_lpf_acc[1] += IMU_LPF_ALPHA_ACC * (acc[1] - s_lpf_acc[1]);
-	s_lpf_acc[2] += IMU_LPF_ALPHA_ACC * (acc[2] - s_lpf_acc[2]);
+
+	if (acc != NULL)
+	{
+		s_lpf_acc[0] += IMU_LPF_ALPHA_ACC * (acc[0] - s_lpf_acc[0]);
+		s_lpf_acc[1] += IMU_LPF_ALPHA_ACC * (acc[1] - s_lpf_acc[1]);
+		s_lpf_acc[2] += IMU_LPF_ALPHA_ACC * (acc[2] - s_lpf_acc[2]);
+	}
 
 	/*---- 2. 陀螺仪积分（短期姿态）----*/
 	s_euler[0] += s_lpf_gyr[2] * dt;	//yaw 绕 z 轴
 	s_euler[1] += s_lpf_gyr[0] * dt;	//pitch 绕 x 轴
 	s_euler[2] += s_lpf_gyr[1] * dt;	//roll 绕 y 轴
 
-	/*---- 3. 加速度计反推重力方向（长期姿态）----*/
-	ax = s_lpf_acc[0];
-	ay = s_lpf_acc[1];
-	az = s_lpf_acc[2];
-	norm = sqrtf(ax * ax + ay * ay + az * az);
-	if (norm > 1e-6f)		//防除零
+	/*---- 3/4. 加速度计在时才做重力校正；离线时 pitch/roll 保留纯陀螺积分 ----*/
+	if (acc != NULL)
 	{
-		ax /= norm;
-		ay /= norm;
-		az /= norm;
-	}
-	accPitch = atan2f(ax, sqrtf(ay * ay + az * az));	//绕 x 轴倾角
-	accRoll  = atan2f(-ay, az);							//绕 y 轴倾角
+		ax = s_lpf_acc[0];
+		ay = s_lpf_acc[1];
+		az = s_lpf_acc[2];
+		norm = sqrtf(ax * ax + ay * ay + az * az);
+		if (norm > 1e-6f)		//防除零
+		{
+			ax /= norm;
+			ay /= norm;
+			az /= norm;
+		}
+		accPitch = atan2f(ax, sqrtf(ay * ay + az * az));	//绕 x 轴倾角
+		accRoll  = atan2f(-ay, az);							//绕 y 轴倾角
 
-	/*---- 4. 互补融合：pitch/roll 用加速度计校正，yaw 仅靠陀螺仪 ----*/
-	s_euler[1] = (1.0f - IMU_CF_BETA) * s_euler[1] + IMU_CF_BETA * accPitch;
-	s_euler[2] = (1.0f - IMU_CF_BETA) * s_euler[2] + IMU_CF_BETA * accRoll;
-	//yaw 无法靠重力校正（重力沿 z 轴不提供航向），保持陀螺仪积分
+		s_euler[1] = (1.0f - IMU_CF_BETA) * s_euler[1] + IMU_CF_BETA * accPitch;
+		s_euler[2] = (1.0f - IMU_CF_BETA) * s_euler[2] + IMU_CF_BETA * accRoll;
+		//yaw 无法靠重力校正（重力沿 z 轴不提供航向），保持陀螺仪积分
+	}
 
 	euler[0] = s_euler[0];
 	euler[1] = s_euler[1];
@@ -113,16 +119,13 @@ void imu_filter_Step(void)
 	if (bmi088AccOk != 0u)
 	{
 		bmi088_ReadAccMss(acc);
+		imu_filter_Update(gyr, acc, euler);
 	}
 	else
 	{
-		//加速度计单独失效：仍用陀螺仪更新 yaw，pitch/roll 无观测输入
-		acc[0] = 0.0f;
-		acc[1] = 0.0f;
-		acc[2] = 0.0f;
+		//加速度计不在线：pitch/roll 走纯陀螺积分（会漂，但转动跟手）
+		imu_filter_Update(gyr, NULL, euler);
 	}
-
-	imu_filter_Update(gyr, acc, euler);
 }
 
 /**

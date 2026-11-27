@@ -3,6 +3,7 @@
 #include "contract.h"
 #include "chassis_drive.h"
 #include "auxiliary.h"
+#include "servo.h"
 #include "input.h"
 #include "imu_filter.h"
 #include "bmi088.h"
@@ -336,6 +337,39 @@ void oled_ShowStatus(void)
 }
 
 /**
+ * @brief  取最接近当前角度的档位序号
+ * @param  now 当前角(°)  deg 档位角表  num 档位数
+ * @retval 0 ~ num-1；num = 0 时返回 0
+ * @note   手动页用它在档位前打星号；斜坡中途取最近档，星号随动作移动
+ * @author camelliahm
+ */
+static uint8_t oled_NearestDeg(float now, const float *deg, uint8_t num)
+{
+	uint8_t i;
+	uint8_t best = 0u;
+	float   d;
+	float   bestD = 0.0f;
+
+	for (i = 0u; i < num; i++)
+	{
+		d = now - deg[i];
+
+		if (d < 0.0f)
+		{
+			d = -d;
+		}
+
+		if ((i == 0u) || (d < bestD))
+		{
+			bestD = d;
+			best  = i;
+		}
+	}
+
+	return best;
+}
+
+/**
  * @brief  组装手动调参页并刷新
  * @note   按 input 当前调节对象选页；升降轴页显高度与步进，夹爪页显开/合，
  *         旋转轴页显档位，物料盘页显槽位。仅供标定现场，非自动流程
@@ -350,9 +384,15 @@ void oled_ShowManual(void)
 	switch (obj)
 	{
 	case MANUAL_LIFT:
+	{
+		int32_t h10 = (int32_t)(lift_GetHeightMM() * 10.0f);	//0.1 mm 分辨率
+
 		oled_ShowString(1u, 1u, "LIFT");
 		oled_ShowString(1u, 7u, "H:");
-		oled_ShowNum(1u, 9u, (int32_t)lift_GetHeightMM(), 4u);
+		oled_ShowNum(1u, 9u, h10 / 10, 3u);
+		oled_ShowString(1u, 12u, ".");
+		oled_ShowNum(1u, 13u, (h10 % 10 < 0) ? -(h10 % 10) : (h10 % 10), 1u);
+	}
 
 		//第 2 行：零点状态 —— 未标零时高度基准不可信
 		if (lift.homed != 0u)
@@ -364,62 +404,91 @@ void oled_ShowManual(void)
 			oled_ShowString(2u, 1u, "NO ZERO");
 		}
 
+		//第 2 行右侧：目标高度
+		oled_ShowString(2u, 9u, "T");
+		oled_ShowNum(2u, 10u, (int32_t)LIFT_PULSE_TO_MM(lift.target), 4u);
+
 		oled_ShowString(3u, 1u, "DEC INC 5mm");
 		oled_ShowString(4u, 1u, "DEC+INC=ZERO");
 		break;
 
 	case MANUAL_JAW:
+	{
+		static const float jawDeg[2] = { GRIP_JAW_OPEN_DEG, GRIP_JAW_CLOSE_DEG };	//夹爪两档：张开 / 夹紧
+		uint8_t cur = oled_NearestDeg(servo_GetAngle(GRIP_JAW_CH), jawDeg, 2u);		//当前最接近哪一档
+
 		oled_ShowString(1u, 1u, "JAW");
-		//夹爪当前态：读 grip 无直接开合标志，用当前目标角与开角比较近似显示
-		oled_ShowString(2u, 1u, "DEC open");
-		oled_ShowString(3u, 1u, "INC close");
+		oled_ShowString(2u, 1u, (cur == 0u) ? "* DEC open" : "  DEC open");
+		oled_ShowString(3u, 1u, (cur == 1u) ? "* INC close" : "  INC close");
 		break;
+	}
 
 	case MANUAL_ROT:
+	{
+		static const float rotDeg[3] = { GRIP_ROT_PICK_DEG, GRIP_ROT_SAFE_DEG, GRIP_ROT_PLACE_DEG };	//旋转轴三档：取料 / 安全 / 落盘
+		uint8_t cur = oled_NearestDeg(grip.rotNow, rotDeg, 3u);	//当前最接近哪一档
+
 		oled_ShowString(1u, 1u, "ROT");
-		oled_ShowString(2u, 1u, "0 pick");
-		oled_ShowString(3u, 1u, "90 safe");
-		oled_ShowString(4u, 1u, "180 place");
+		oled_ShowString(2u, 1u, (cur == 0u) ? "* 0 pick" : "  0 pick");
+		oled_ShowString(3u, 1u, (cur == 1u) ? "* 90 safe" : "  90 safe");
+		oled_ShowString(4u, 1u, (cur == 2u) ? "* 180 place" : "  180 place");
 		break;
+	}
 
 	case MANUAL_TRAY:
+	{
+		static const float trayDeg[GRIP_TRAY_POS_NUM] = { GRIP_TRAY_POS1_DEG, GRIP_TRAY_POS2_DEG, GRIP_TRAY_POS3_DEG };	//物料盘三槽角
+		uint8_t cur = oled_NearestDeg(grip.trayNow, trayDeg, (uint8_t)GRIP_TRAY_POS_NUM);	//当前最接近哪一槽
+
 		oled_ShowString(1u, 1u, "TRAY");
-		oled_ShowString(2u, 1u, "slot 1/2/3");
-		oled_ShowString(4u, 1u, "DEC<  INC>");
+		oled_ShowString(1u, 7u, "DEC<INC>");
+		oled_ShowString(2u, 1u, (cur == 0u) ? "* slot 1" : "  slot 1");
+		oled_ShowString(3u, 1u, (cur == 1u) ? "* slot 2" : "  slot 2");
+		oled_ShowString(4u, 1u, (cur == 2u) ? "* slot 3" : "  slot 3");
 		break;
+	}
 
 	case MANUAL_GYRO:
 	{
 		float gyr[3];
 		float euler[3];
-		float yawDeg;
+		float roll;
+		float pitch;
+		float yaw;
 		uint8_t aid;
 		uint8_t gid;
 
 		bmi088_GetId(&aid, &gid);	//开机自检缓存的 ID：正常 ACC=30、GYR=15
-		imu_filter_GetGyr(gyr);		//控制环滤波后的角速度（0.1 °/s 显示）
-		imu_filter_GetEuler(euler);	//陀螺仪积分的 yaw（rad）
+		imu_filter_GetGyr(gyr);
+		imu_filter_GetEuler(euler);
 
-		yawDeg = euler[0] * 57.29578f;
-		while (yawDeg > 180.0f)  { yawDeg -= 360.0f; }
-		while (yawDeg < -180.0f) { yawDeg += 360.0f; }
+		roll  = euler[2] * 57.29578f;
+		pitch = euler[1] * 57.29578f;
+		yaw   = euler[0] * 57.29578f;
 
-		//第 1 行：两颗 ID + 积分航向（度，±180）
+		while (roll > 180.0f)   { roll -= 360.0f; }
+		while (roll < -180.0f)  { roll += 360.0f; }
+		while (pitch > 180.0f)  { pitch -= 360.0f; }
+		while (pitch < -180.0f) { pitch += 360.0f; }
+		while (yaw > 180.0f)    { yaw -= 360.0f; }
+		while (yaw < -180.0f)   { yaw += 360.0f; }
+
+		//第 1 行：两颗芯片 ID
 		oled_ShowString(1u, 1u, "ID");
 		oled_ShowNum(1u, 4u, aid, 3u);
 		oled_ShowNum(1u, 8u, gid, 3u);
-		oled_ShowString(1u, 11u, "Y");
-		oled_ShowNum(1u, 12u, (int32_t)yawDeg, 4u);
 
-		//第 2 行：I2C 扫描掩码 + GX
-		oled_ShowString(2u, 1u, "I");
-		oled_ShowNum(2u, 2u, (int32_t)bmi088I2cMask, 2u);
-		oled_ShowString(2u, 6u, "GX");
-		oled_ShowNum(2u, 9u, (int32_t)(gyr[0] * 572.9578f), 5u);
+		//第 2 行：roll / pitch（度）
+		oled_ShowString(2u, 1u, "R");
+		oled_ShowNum(2u, 2u, (int32_t)roll, 5u);
+		oled_ShowString(2u, 8u, "P");
+		oled_ShowNum(2u, 9u, (int32_t)pitch, 5u);
 
-		oled_ShowString(3u, 1u, "GY");
-		oled_ShowNum(3u, 4u, (int32_t)(gyr[1] * 572.9578f), 5u);
+		//第 3 行：yaw（度）
+		oled_ShowString(3u, 1u, "Y");
+		oled_ShowNum(3u, 2u, (int32_t)yaw, 5u);
 
+		//第 4 行：GZ 角速度（0.1 °/s）
 		oled_ShowString(4u, 1u, "GZ");
 		oled_ShowNum(4u, 4u, (int32_t)(gyr[2] * 572.9578f), 5u);
 		break;

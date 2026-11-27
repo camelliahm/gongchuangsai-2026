@@ -423,14 +423,22 @@ static void screen_AppendU32(char *buf, uint8_t *len, uint8_t max, uint32_t v)
 }
 
 /**
- * @brief  把"分子/分母"格式化进缓冲
- * @param  buf 缓冲  max 缓冲容量（含结尾 '\0'）  a 分子  b 分母
+ * @brief  把"标签 + 分子/分母"格式化进缓冲
+ * @param  buf 缓冲  max 缓冲容量（含结尾 '\0'）  label 前缀（空串表示不加）
+ * @param  a 分子  b 分母
  * @note   缓冲不足即截断，不到 2 位就只写分母
  * @author camelliahm
  */
-static void screen_FormatNumNum(char *buf, uint8_t max, uint32_t a, uint32_t b)
+static void screen_FormatStat(char *buf, uint8_t max, const char *label, uint32_t a, uint32_t b)
 {
 	uint8_t len = 0u;
+
+	while ((*label != '\0') && (len < (uint8_t)(max - 1u)))
+	{
+		buf[len] = *label;
+		len++;
+		label++;
+	}
 
 	screen_AppendU32(buf, &len, max, a);
 	if (len < (uint8_t)(max - 1u))
@@ -443,19 +451,53 @@ static void screen_FormatNumNum(char *buf, uint8_t max, uint32_t a, uint32_t b)
 }
 
 /**
- * @brief  任务码上屏
- * @param  code 视觉上报的任务码原文（不校验内容，原样显示）；空指针按空串处理
- * @note   阻塞式发送，须在任务上下文调用
+ * @brief  任务码上屏：抽出数字每 3 位插 '+'，分两行发
+ * @param  code 视觉上报的原文（12 位纯数字或已带 '+'，非数字一律跳过）
+ * @note   每行固定两组；第二行位数不足时发空串。阻塞式发送，须在任务上下文调用
  * @author camelliahm
  */
 void screen_ShowTask(const char *code)
 {
+	static const char *const obj[SCREEN_TASK_LINE_NUM] = {	//两行对应的控件名
+		SCREEN_OBJ_TASK_A,
+		SCREEN_OBJ_TASK_B
+	};
+	char    line[(SCREEN_TASK_GROUP_LEN * 2u) + 2u];	//"abc+def" + '\0'
+	uint8_t row;	//行号
+	uint8_t k;		//本行已填字符数
+	uint8_t n;		//本行已取数字数
+
 	if (code == NULL)
 	{
 		code = "";
 	}
 
-	(void)screen_Text(SCREEN_OBJ_TASK, code);
+	for (row = 0u; row < (uint8_t)SCREEN_TASK_LINE_NUM; row++)
+	{
+		k = 0u;
+		n = 0u;
+
+		while ((*code != '\0') && (n < (uint8_t)(SCREEN_TASK_GROUP_LEN * 2u)))
+		{
+			if ((*code >= '0') && (*code <= '9'))
+			{
+				if (n == (uint8_t)SCREEN_TASK_GROUP_LEN)
+				{
+					line[k] = '+';
+					k++;
+				}
+
+				line[k] = *code;
+				k++;
+				n++;
+			}
+
+			code++;
+		}
+
+		line[k] = '\0';
+		(void)screen_Text(obj[row], line);
+	}
 }
 
 /**
@@ -468,7 +510,7 @@ void screen_ShowGet(uint8_t ok, uint8_t tot)
 {
 	char buf[24];
 
-	screen_FormatNumNum(buf, (uint8_t)sizeof(buf), ok, tot);
+	screen_FormatStat(buf, (uint8_t)sizeof(buf), SCREEN_LABEL_GET, ok, tot);
 	(void)screen_Text(SCREEN_OBJ_GET, buf);
 }
 
@@ -482,7 +524,7 @@ void screen_ShowPut(uint8_t ok, uint8_t tot)
 {
 	char buf[24];
 
-	screen_FormatNumNum(buf, (uint8_t)sizeof(buf), ok, tot);
+	screen_FormatStat(buf, (uint8_t)sizeof(buf), SCREEN_LABEL_PUT, ok, tot);
 	(void)screen_Text(SCREEN_OBJ_PUT, buf);
 }
 
@@ -497,7 +539,7 @@ void screen_ShowErr(uint8_t errGet, uint8_t errPut)
 #if (SCREEN_SHOW_ERR != 0u)
 	char buf[24];
 
-	screen_FormatNumNum(buf, (uint8_t)sizeof(buf), errGet, errPut);
+	screen_FormatStat(buf, (uint8_t)sizeof(buf), "", errGet, errPut);
 	(void)screen_Text(SCREEN_OBJ_ERR, buf);
 #else
 	(void)errGet;
