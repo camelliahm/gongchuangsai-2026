@@ -9,6 +9,8 @@ cmake_minimum_required(VERSION 3.20)
 # 构建：
 #   cmake --preset debug   && cmake --build --preset debug
 #   cmake --preset release && cmake --build --preset release
+# 烧录：
+#   cmake --build build-gcc/Debug --target flash
 # ---------------------------------------------------------------------------
 
 project(STM32_CAN_CMD LANGUAGES C ASM)
@@ -230,6 +232,35 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
 )
 
 # ---------------------------------------------------------------------------
+# 烧录目标：cmake --build build-gcc/Debug --target flash
+#   适配器可选 -DFLASH_ADAPTER=cmsis-dap|stlink|jlink（默认 cmsis-dap）
+#   依赖已构建的 elf，不触发重编
+# ---------------------------------------------------------------------------
+set(FLASH_ADAPTER "cmsis-dap" CACHE STRING "OpenOCD 烧录适配器：cmsis-dap / stlink / jlink")
+
+find_program(OPENOCD_EXECUTABLE NAMES openocd)
+
+if(OPENOCD_EXECUTABLE)
+    add_custom_target(flash
+        COMMAND "${OPENOCD_EXECUTABLE}"
+                -f "${PROJ_ROOT}/cmake/flash_openocd.cfg"
+                -c "set ADAPTER ${FLASH_ADAPTER}"
+                -c "set BIN $<TARGET_FILE:${PROJECT_NAME}>"
+        DEPENDS ${PROJECT_NAME}
+        WORKING_DIRECTORY "${PROJ_ROOT}"
+        COMMENT "OpenOCD 烧录 $<TARGET_FILE_NAME:${PROJECT_NAME}>（适配器 ${FLASH_ADAPTER}）"
+        VERBATIM
+    )
+else()
+    add_custom_target(flash
+        COMMAND ${CMAKE_COMMAND} -E echo "未找到 openocd，无法烧录；请安装 openocd 或改用其他烧录工具"
+        COMMAND ${CMAKE_COMMAND} -E false
+        COMMENT "flash 目标不可用"
+        VERBATIM
+    )
+endif()
+
+# ---------------------------------------------------------------------------
 # 配置摘要
 # ---------------------------------------------------------------------------
 message(STATUS "----------------------------------------")
@@ -237,4 +268,9 @@ message(STATUS " 构建类型  : ${CMAKE_BUILD_TYPE}")
 message(STATUS " C 编译器  : ${CMAKE_C_COMPILER}")
 message(STATUS " 链接脚本  : ${LINKER_SCRIPT}")
 message(STATUS " 输出目录  : ${CMAKE_BINARY_DIR}")
+if(OPENOCD_EXECUTABLE)
+    message(STATUS " 烧录工具  : ${OPENOCD_EXECUTABLE}（适配器 ${FLASH_ADAPTER}）")
+else()
+    message(STATUS " 烧录工具  : 未找到 openocd")
+endif()
 message(STATUS "----------------------------------------")
