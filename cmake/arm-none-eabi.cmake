@@ -3,23 +3,21 @@
 #
 # 用法：
 #   cmake -S . -B build-gcc/Debug -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
-# 或直接用 CMakePresets.json 里的预设（已内置该路径）。
+# 或直接用 CMakePresets.json 里的预设。
 #
-# 工具链目录可覆盖：
-#   -DARM_TOOLCHAIN_DIR="D:/path/to/bin"
-# 留空则退回从 PATH 查找 arm-none-eabi-gcc。
+# 工具链目录可覆盖（不指定则从 PATH 查找，Linux 下 arm-none-eabi-gcc 装在 /usr/bin 即无需指定）：
+#   -DARM_TOOLCHAIN_DIR="/opt/gcc-arm-none-eabi/bin"
 # ---------------------------------------------------------------------------
 
 set(CMAKE_SYSTEM_NAME      Generic)
 set(CMAKE_SYSTEM_PROCESSOR arm)
 
-# 本机默认使用官方 Arm GNU Toolchain；不存在时自动退回 PATH
 set(ARM_TOOLCHAIN_DIR
-    "C:/Program Files (x86)/Arm/GNU Toolchain mingw-w64-i686-arm-none-eabi/bin"
+    ""
     CACHE PATH "arm-none-eabi 工具链 bin 目录；留空表示从 PATH 查找")
 
-if(ARM_TOOLCHAIN_DIR AND NOT EXISTS "${ARM_TOOLCHAIN_DIR}/arm-none-eabi-gcc.exe")
-    message(STATUS "工具链目录 ${ARM_TOOLCHAIN_DIR} 下未找到 arm-none-eabi-gcc.exe，改为从 PATH 查找")
+if(ARM_TOOLCHAIN_DIR AND NOT EXISTS "${ARM_TOOLCHAIN_DIR}/arm-none-eabi-gcc${CMAKE_EXECUTABLE_SUFFIX}")
+    message(STATUS "工具链目录 ${ARM_TOOLCHAIN_DIR} 下未找到 arm-none-eabi-gcc，改为从 PATH 查找")
     set(ARM_TOOLCHAIN_DIR "" CACHE PATH "" FORCE)
 endif()
 

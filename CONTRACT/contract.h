@@ -12,15 +12,16 @@
 //反馈接收与各模块周期任务不受影响；急停 CMD_ESTOP / 解除故障 CMD_CLEAR_FAULT 常开——
 //它们是唯一的外部安全通道，闸掉会让 FAULT / ESTOP 进去就出不来（只剩断电复位）
 #ifndef CFG_HOST_CAN_ENABLED
-#define CFG_HOST_CAN_ENABLED	(0)		//是否启用上位机 CAN 指令层（速度 + 机构 + 使能/启动/停止段）
+#define CFG_HOST_CAN_ENABLED	(1)		//是否启用上位机 CAN 指令层（速度 + 机构 + 使能/启动/停止段）
 #endif
 
 /*---- 地址分配（ZDT 帧：ExtId[28:8] = 地址，ExtId[7:0] = 包序号）----*/
-//0x01~0x04 四轮 / 0x05 升降轴 / 0xFE 本机；0x00 是 ZDT 广播地址，禁止占用
+//0x01~0x04 四轮 / 0x05 升降轴 / 0x06 夹持机构回报 / 0xFE 本机；0x00 是 ZDT 广播地址，禁止占用
 #define CHASSIS_ADDR_HOST			(0xFEu)		//本机（上位机）地址
 #define CHASSIS_ADDR_MOTOR_BASE		(0x01u)	//四轮驱动器起始地址（0x01~0x04）
 #define CHASSIS_MOTOR_NUM			(4u)	//底盘车轮数量
 #define CHASSIS_ADDR_LIFT			(0x05u)	//升降轴驱动器地址
+#define CHASSIS_ADDR_GRIP			(0x06u)	//夹持机构状态回报地址（F4 → 上位机，单向）
 
 /*---- 消息码分段：段基址 = 码 & CHASSIS_SEG_MASK ----*/
 //0x00 系统 / 0x10 底盘 / 0x20 升降轴 / 0x30 夹持机构（舵机）；0x40 任务 / 0x50 视觉（后两段规划中）
@@ -68,6 +69,9 @@ typedef enum {
 	CMD_GRIP_ROTPICK= 0x35,		//参数无：旋转轴 → 取料位(0°)
 	CMD_GRIP_ROTPLACE=0x36,		//参数无：旋转轴 → 落盘位(180°)
 	CMD_GRIP_ROTSAFE= 0x37,		//参数无：旋转轴 → 安全位(90°)
+	CMD_GRIP_UNLOAD	= 0x38,		//参数：Data[1] = 槽位 1~3；从物料盘取料放到车外
+	CMD_GRIP_RELOAD	= 0x39,		//参数：Data[1] = 槽位 1~3；车外取料装回物料盘
+	CMD_GRIP_STACK	= 0x3A,		//参数：Data[1] = 槽位 1~3；码垛卸载（放置高度抬一个料高）
 } ChassisCmd_t;
 
 /*---- 消息处理器（按段注册到 contract.c 的 s_routeTable[]）----*/

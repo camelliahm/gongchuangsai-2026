@@ -3,7 +3,7 @@
         {
             "name": "GCC-ARM",
             "compileCommands": "${workspaceFolder}/build-gcc/Debug/compile_commands.json",
-            "compilerPath": "C:/Program Files (x86)/Arm/GNU Toolchain mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-gcc.exe",
+            "compilerPath": "arm-none-eabi-gcc",
             "cStandard": "gnu11",
             "intelliSenseMode": "gcc-arm",
             "includePath": [

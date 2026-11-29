@@ -550,6 +550,21 @@ bool grip_AllLoaded(void)
 }
 
 /**
+ * @brief  把当前状态压进上报缓冲
+ * @param  buf 输出缓冲，至少 GRIP_STATUS_LEN 字节
+ * @note   字段顺序即 GRIP_STATUS_LEN 注释里的顺序；上位机据此判序列完成
+ * @author camelliahm
+ */
+void grip_PackStatus(uint8_t *buf)
+{
+	buf[0] = grip.busy;
+	buf[1] = grip.fault;
+	buf[2] = grip.phase;
+	buf[3] = grip.loadCount;
+	buf[4] = grip.traySlot;
+}
+
+/**
  * @brief  夹持机构周期任务：推进斜坡与动作序列
  * @note   两个斜坡无条件推进（安全姿态 / 归位都靠它们）；序列在 busy = 0 时直接返回
  * @author camelliahm

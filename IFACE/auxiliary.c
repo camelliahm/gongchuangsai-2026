@@ -1,5 +1,7 @@
 #include "auxiliary.h"
 #include "input.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 /*---- 消息分发（只处理"受消息控制"的机构）----*/
 
@@ -137,6 +139,34 @@ bool aux_HandleCmd(ChassisCmd_t cmd, const CAN_Frame_t *f)
 		if (aux_GripAllowed()) { grip_RotTo(GRIP_ROT_SAFE_DEG); } else { chassis.evtIgnored++; }
 		break;
 
+	//卸载 / 取回 / 码垛：Data[1] = 槽位 1~GRIP_TRAY_POS_NUM，越界由 grip_* 返回 false
+	case CMD_GRIP_UNLOAD:
+		if ((aux_GripAllowed() == true) && (f->DLC >= 2) &&
+			(grip_UnloadOnce(f->Data[1]) == true))
+		{
+			break;
+		}
+		chassis.evtIgnored++;
+		break;
+
+	case CMD_GRIP_RELOAD:
+		if ((aux_GripAllowed() == true) && (f->DLC >= 2) &&
+			(grip_ReloadOnce(f->Data[1]) == true))
+		{
+			break;
+		}
+		chassis.evtIgnored++;
+		break;
+
+	case CMD_GRIP_STACK:
+		if ((aux_GripAllowed() == true) && (f->DLC >= 2) &&
+			(grip_StackOnce(f->Data[1]) == true))
+		{
+			break;
+		}
+		chassis.evtIgnored++;
+		break;
+
 	//后续由上位机 CAN 指令驱动的机构在这里加 case
 
 	default:
@@ -153,6 +183,29 @@ bool aux_HandleCmd(ChassisCmd_t cmd, const CAN_Frame_t *f)
 }
 
 /**
+ * @brief  发送一帧夹持状态（地址 0x06，单向上报）
+ * @param  buf 状态负载，len 字节；len 须 ≤ 7
+ * @note   借 can_SendCmd 的 ZDT 拼帧：buf[0] 落 Data[0]、buf[1..] 落 Data[1..]，
+ *         ExtId = 0x06 << 8。调用方须已持 can_TxLock
+ * @author camelliahm
+ */
+static void aux_SendGripStatus(const uint8_t *buf, uint8_t len)
+{
+	uint8_t frame[2u + GRIP_STATUS_LEN];	//[addr, 功能码, 参数...]
+	uint8_t i;
+
+	frame[0] = CHASSIS_ADDR_GRIP;
+	frame[1] = buf[0];	//功能码位：用 busy 占据，仅作帧头标识
+
+	for (i = 1u; i < len; i++)
+	{
+		frame[1u + i] = buf[i];
+	}
+
+	can_SendCmd(frame, (uint8_t)(len + 1u));
+}
+
+/**
  * @brief  解析升降轴反馈帧（地址 0x05）
  * @param  f 收到的帧
  * @note   反馈解析属升降轴，此处只转发
@@ -165,12 +218,29 @@ void aux_HandleLiftFeedback(const CAN_Frame_t *f)
 
 /**
  * @brief  辅助机构周期任务：由控制环每 5ms 调用
+ * @note   夹持状态每 AUX_GRIP_RPT_MS 主动上报一帧到 CHASSIS_ADDR_GRIP，
+ *         上位机靠它判 busy 落沿，不必轮询
  * @author camelliahm
  */
 void aux_Step(void)
 {
+	static uint32_t s_rptTick = 0u;		//上次上报时刻（tick）
+	uint32_t now;
+
 	lift_Step();	//升降轴：反馈看门狗 + 到位判断
 	grip_Step();	//夹持机构：旋转 / 物料盘斜坡 + 装载 / 卸载序列
+
+	now = xTaskGetTickCount();
+	if ((now - s_rptTick) >= pdMS_TO_TICKS(AUX_GRIP_RPT_MS))
+	{
+		uint8_t buf[GRIP_STATUS_LEN];
+
+		s_rptTick = now;
+		grip_PackStatus(buf);
+		can_TxLock();
+		aux_SendGripStatus(buf, GRIP_STATUS_LEN);
+		can_TxUnlock();
+	}
 }
 
 /**

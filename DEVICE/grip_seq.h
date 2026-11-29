@@ -167,4 +167,10 @@ void grip_ResetLoad(void);
 bool grip_IsBusy(void);
 bool grip_AllLoaded(void);
 
+//状态上报帧的负载字节数（不含地址与包序号；装在 ZDT 帧的 Data[] 里）
+#define GRIP_STATUS_LEN		(5u)	//[0]busy [1]fault [2]phase [3]loadCount [4]traySlot
+
+//把当前状态压进上报缓冲：buf 至少 GRIP_STATUS_LEN 字节；供 CAN 上报周期调用
+void grip_PackStatus(uint8_t *buf);
+
 #endif

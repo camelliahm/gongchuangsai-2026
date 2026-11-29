@@ -1,6 +1,7 @@
 {
     // 调试入口：cortex-debug + GDB，产物来自 CMake（build-gcc/Debug/STM32_CAN_CMD.elf）
-    // gdb 使用官方 Arm GNU Toolchain；GDB Server 用本机已装的工具
+    // gdb / openocd 均按 PATH 查找；Linux 下需额外装 arm-none-eabi-gdb
+    //   sudo apt install gdb-multiarch      # 或 gcc-arm-none-eabi 完整包
     "version": "0.2.0",
     "configurations": [
         {
@@ -11,11 +12,8 @@
             "request": "launch",
             "type": "cortex-debug",
             "servertype": "openocd",
-            "gdbPath": "C:/Program Files (x86)/Arm/GNU Toolchain mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-gdb.exe",
-            "serverpath": "C:/Users/LX/.eide/tools/openocd_7a1adfbec_mingw32/bin/openocd.exe",
-            "searchDir": [
-                "C:/Users/LX/.eide/tools/openocd_7a1adfbec_mingw32/share/openocd/scripts"
-            ],
+            "gdbPath": "arm-none-eabi-gdb",
+            "serverpath": "openocd",
             "configFiles": [
                 "interface/cmsis-dap.cfg",
                 "target/stm32f4x.cfg"
@@ -31,11 +29,8 @@
             "request": "launch",
             "type": "cortex-debug",
             "servertype": "openocd",
-            "gdbPath": "C:/Program Files (x86)/Arm/GNU Toolchain mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-gdb.exe",
-            "serverpath": "C:/Users/LX/.eide/tools/openocd_7a1adfbec_mingw32/bin/openocd.exe",
-            "searchDir": [
-                "C:/Users/LX/.eide/tools/openocd_7a1adfbec_mingw32/share/openocd/scripts"
-            ],
+            "gdbPath": "arm-none-eabi-gdb",
+            "serverpath": "openocd",
             "configFiles": [
                 "interface/stlink.cfg",
                 "target/stm32f4x.cfg"
@@ -44,15 +39,15 @@
             "showDevDebugOutput": "none"
         },
         {
-            // J-Link：GDB Server 用本机已装的 JLinkGDBServerCL
+            // J-Link：需装 SEGGER J-Link 软件包，JLinkGDBServerCL 在 PATH
             "name": "Debug with J-Link",
             "cwd": "${workspaceFolder}",
             "executable": "${workspaceFolder}/build-gcc/Debug/STM32_CAN_CMD.elf",
             "request": "launch",
             "type": "cortex-debug",
             "servertype": "jlink",
-            "serverpath": "C:/Users/LX/.eide/tools/jlink/JLinkGDBServerCL.exe",
-            "gdbPath": "C:/Program Files (x86)/Arm/GNU Toolchain mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-gdb.exe",
+            "serverpath": "JLinkGDBServerCL",
+            "gdbPath": "arm-none-eabi-gdb",
             "device": "STM32F407VE",
             "interface": "swd",
             "runToEntryPoint": "main",

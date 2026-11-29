@@ -45,17 +45,21 @@
             "problemMatcher": []
         },
         {
-            // J-Link 命令行烧写 Debug 产物；脚本见 cmake/flash.jlink
-            "label": "gcc: flash (J-Link)",
+            // OpenOCD + CMSIS-DAP（DAPLink / ST-Link 均可）烧写 Debug 产物；脚本见 cmake/flash_openocd.cfg
+            // 适配器由 CMake 缓存变量 FLASH_ADAPTER 决定，默认 cmsis-dap
+            "label": "gcc: flash (OpenOCD)",
             "type": "shell",
-            "command": "D:/Keil_v5/ARM/Segger/JLink.exe",
-            "args": [
-                "-device", "STM32F407VE",
-                "-if", "SWD",
-                "-speed", "4000",
-                "-autoconnect", "1",
-                "-CommanderScript", "cmake/flash.jlink"
-            ],
+            "command": "cmake",
+            "args": ["--build", "${workspaceFolder}/build-gcc/Debug", "--target", "flash"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "group": "build",
+            "problemMatcher": []
+        },
+        {
+            "label": "gcc: flash (OpenOCD, release)",
+            "type": "shell",
+            "command": "cmake",
+            "args": ["--build", "${workspaceFolder}/build-gcc/Release", "--target", "flash"],
             "options": { "cwd": "${workspaceFolder}" },
             "group": "build",
             "problemMatcher": []
@@ -94,6 +98,15 @@
             "command": "${command:eide.project.clean}",
             "group": "build",
             "problemMatcher": []
+        }
+    ],
+    "inputs": [
+        {
+            "id": "flashAdapter",
+            "type": "pickString",
+            "description": "OpenOCD 烧录适配器",
+            "options": ["cmsis-dap", "stlink", "jlink"],
+            "default": "cmsis-dap"
         }
     ]
 }
