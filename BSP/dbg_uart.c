@@ -5,6 +5,7 @@
 #include "contract.h"
 #include "nav.h"
 #include "chassis_drive.h"
+#include "Emm_V5.h"
 #include "imu_filter.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -14,6 +15,7 @@
  *         全整数（mm / 0.1 度），cs = '$' 之后到 '*' 之前的字节异或
  * 命令帧：'#' 开头、'\n' 结束，回 $ACK,<命令> 或 $NAK,<命令>
  *         #M0 底盘测试表 / #M1 找路测试表 / #M9 正式表（仅 IDLE/READY 生效）
+ *         #W<轮号1-4><0|1> 单轮点动（原始 dir）/ #W0 停全部（仅 IDLE/READY 生效）
  *         #P 立即发一帧 / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率
  *         #A 切匿名协议帧 / #E 切 JustFloat 欧拉角（VOFA+ cube）/ #V 切回文本帧（上电默认文本） */
 
@@ -26,6 +28,8 @@
 #define DBG_TX_BODY			(DBG_TX_MAX - 4u)		//正文上限：给 '*' + 两位校验 + '\n' 留位
 #define DBG_RX_GAP_MS		(300u)					//半条命令的静默超时(ms)：超过即丢弃
 #define DBG_PERIOD_DEF_MS	(100u)					//默认遥测周期(ms)，即 10 Hz
+#define DBG_WHEEL_RPM		(150u)					//单轮点动速度(RPM)
+#define DBG_WHEEL_ACC		(20u)					//单轮点动加速度(0-255)
 
 /*---- 匿名 V8 协议（0xAB 帧）----*/
 #define DBG_ANO_HEAD		(0xABu)		//帧头
@@ -470,6 +474,8 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 	const char *cmd = &line[1];	//回包里的命令名（不含 '#'）
 	uint16_t    hz;
 	uint8_t     plan;
+	uint8_t     i;
+	uint8_t     addr;
 	uint8_t     ok = 0u;
 
 	if ((len < 2u) || (line[0] != '#'))
@@ -502,6 +508,39 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 	case 'B':
 		nav_ClearObst();
 		ok = 1u;
+		break;
+
+	/*
+	 * #W<轮号><dir>：轮号 1~4 对应地址 0x01~0x04，dir 0/1 是驱动器原始方向，
+	 * 不经过轮子符号修正，用于实车逐个确认转向；#W0 停全部四轮（保持使能）。
+	 * 只在 IDLE / READY 受理：RUNNING 下底盘速度每 5 ms 覆盖，点不动。
+	 */
+	case 'W':
+		if ((len == 3u) && (line[2] == '0'))
+		{
+			can_TxLock();
+			for (i = 0u; i < CHASSIS_MOTOR_NUM; i++)
+			{
+				Emm_V5_Vel_Control((uint8_t)(CHASSIS_ADDR_MOTOR_BASE + i), 0u, 0u,
+								   DBG_WHEEL_ACC, false);
+			}
+			can_TxUnlock();
+			ok = 1u;
+		}
+		else if ((len >= 4u) && (line[2] >= '1') && (line[2] <= '4') &&
+				 ((line[3] == '0') || (line[3] == '1')) &&
+				 ((chassis.state == CHS_IDLE) || (chassis.state == CHS_READY)))
+		{
+			addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + (uint8_t)(line[2] - '1'));
+
+			can_TxLock();
+			Emm_V5_En_Control(addr, true, false);
+			Emm_V5_Auto_Return_Sys_Params_Timed(addr, S_VEL, CHASSIS_FB_PERIOD_MS);
+			Emm_V5_Vel_Control(addr, (uint8_t)(line[3] - '0'),
+							   DBG_WHEEL_RPM, DBG_WHEEL_ACC, false);
+			can_TxUnlock();
+			ok = 1u;
+		}
 		break;
 
 	case 'X':

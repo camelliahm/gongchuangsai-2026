@@ -21,6 +21,13 @@
 #define CHASSIS_LX_MM				(100.0f)	//轴距/2
 #define CHASSIS_LY_MM				(100.0f)	//轮距/2
 
+/*---- 轮子方向符号：实车单轮点动确认后填，装反的轮子填 -1 ----*/
+//只改 MCU 侧的下发与反馈符号，不动驱动器参数；全 +1 表示按正常装配处理
+#define CHASSIS_WHEEL_SIGN_FL	(1.0f)	//左前(0x01)：+1 正向 / -1 反向
+#define CHASSIS_WHEEL_SIGN_FR	(1.0f)	//右前(0x02)：+1 正向 / -1 反向
+#define CHASSIS_WHEEL_SIGN_RL	(1.0f)	//左后(0x03)：+1 正向 / -1 反向
+#define CHASSIS_WHEEL_SIGN_RR	(1.0f)	//右后(0x04)：+1 正向 / -1 反向
+
 /*---- 速度指令下发参数 ----*/
 #define CHASSIS_DRIVE_ACC_DEFAULT	(20u)	//速度模式加速度(0-255，0=直接启动)
 #define CHASSIS_DRIVE_VEL_MAX_RPM	(500u)	//单轮速度上限(RPM)，防止指令打爆电机

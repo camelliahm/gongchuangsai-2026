@@ -15,6 +15,14 @@ __IO ChassisMotor_t chassisMotor[CHASSIS_MOTOR_NUM];	//四台电机的反馈槽�
 //⚠ 调度器启动前不调用 PID_Calculate()，避免 xTaskGetTickCount() 未就绪
 static PID_TypeDef s_yawPid;			//航向姿态环 PID 实例
 
+/* 轮子方向符号表：索引同轮序，-1 = 该轮装反（下发与反馈同时取反） */
+static const float s_wheelSign[CHASSIS_MOTOR_NUM] = {
+	CHASSIS_WHEEL_SIGN_FL,	//左前
+	CHASSIS_WHEEL_SIGN_FR,	//右前
+	CHASSIS_WHEEL_SIGN_RL,	//左后
+	CHASSIS_WHEEL_SIGN_RR	//右后
+};
+
 #define YAW_PID_KP			(20.0f)		//姿态环比例增益
 #define YAW_PID_KI			(0.0f)		//姿态环积分增益（当前未启用）
 #define YAW_PID_KD			(0.0f)		//姿态环微分增益（当前未启用）
@@ -186,17 +194,21 @@ void chassis_HandleFeedback(uint8_t idx, const CAN_Frame_t *f)
 	case 0x35:	//S_VEL 实时转速
 		if (f->DLC >= 3)
 		{
-			m->vel = (int16_t)(((uint16_t)f->Data[1] << 8) | (uint16_t)f->Data[2]);
+			int16_t v = (int16_t)(((uint16_t)f->Data[1] << 8) | (uint16_t)f->Data[2]);
+
+			m->vel = (s_wheelSign[idx] < 0.0f) ? (int16_t)(-v) : v;
 		}
 		break;
 
 	case 0x36:	//S_CPOS 实时位置
 		if (f->DLC >= 5)
 		{
-			m->pos = (int32_t)(((uint32_t)f->Data[1] << 24) |
-							   ((uint32_t)f->Data[2] << 16) |
-							   ((uint32_t)f->Data[3] <<  8) |
-								(uint32_t)f->Data[4]);
+			int32_t p = (int32_t)(((uint32_t)f->Data[1] << 24) |
+								  ((uint32_t)f->Data[2] << 16) |
+								  ((uint32_t)f->Data[3] <<  8) |
+								   (uint32_t)f->Data[4]);
+
+			m->pos = (s_wheelSign[idx] < 0.0f) ? -p : p;
 		}
 		break;
 
@@ -436,22 +448,29 @@ static void chassis_SendWheelVel(void)
 	uint8_t i;
 	uint8_t addr;
 	uint8_t dir;
+	int32_t v;
 	uint16_t vel;
 
 	can_TxLock();
 	for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
 	{
 		addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + i);
+		v    = (int32_t)chassisDrive.wheelTarget[i];
 
-		if (chassisDrive.wheelTarget[i] < 0)
+		if (s_wheelSign[i] < 0.0f)
+		{
+			v = -v;		//该轮装反：下发符号取反，与反馈解析保持同一约定
+		}
+
+		if (v < 0)
 		{
 			dir = 1;
-			vel = (uint16_t)(-chassisDrive.wheelTarget[i]);
+			vel = (uint16_t)(-v);
 		}
 		else
 		{
 			dir = 0;
-			vel = (uint16_t)chassisDrive.wheelTarget[i];
+			vel = (uint16_t)v;
 		}
 
 		Emm_V5_Vel_Control(addr, dir, vel, CHASSIS_DRIVE_ACC_DEFAULT, false);
