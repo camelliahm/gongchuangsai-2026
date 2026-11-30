@@ -173,7 +173,8 @@ static struct {
 static struct {
 	uint8_t  stable;		//消抖后的稳定电平：1 = 按下
 	uint8_t  cnt;			//与 stable 相反的电平已持续的扫描次数
-	uint8_t  wait;			//1 = 倒计时中，到点投启动事件
+	uint8_t  holding;		//1 = 按住中，pressTick 有效
+	uint8_t  longFired;		//1 = 本次按住已按长按触发，松手前不再重复
 	uint32_t pressTick;		//按下被确认的时刻
 } s_startKey;
 
@@ -237,15 +238,14 @@ static uint8_t input_KeyScan(uint8_t *stable, uint8_t *cnt, GPIO_TypeDef *port, 
 }
 
 /**
- * @brief  自启动键扫描：消抖 → 按下即起倒计时 → 到点投 EV_ENABLE + EV_START
- * @note   按下即锁存，中途松手不取消；上电以当前电平为基准，故"上电就被压住"不触发。
- *         手动模式下不扫描自启动键，避免误触发跑图
+ * @brief  自启动键扫描：短按进 READY / 长按直达 RUNNING
+ * @note   短按 = 松手时按下时长未达 KEY_LONG_PRESS_MS；长按 = 按满即触发、不等松手。
+ *         只在 IDLE / READY 起算与受理，长按触发后锁存到松手。手动模式下不扫描
  * @author camelliahm
  */
 static void input_StartKeyStep(void)
 {
 	uint8_t down;
-	uint8_t edge;
 
 	if (s_manual.active != 0u)
 	{
@@ -262,13 +262,32 @@ static void input_StartKeyStep(void)
 		{
 			s_startKey.stable = down;
 			s_startKey.cnt    = 0u;
-			edge = (down != 0u) ? 1u : 0u;
 
-			if ((edge != 0u) &&
-				((chassis.state == CHS_IDLE) || (chassis.state == CHS_READY)))
+			if (down != 0u)
 			{
-				s_startKey.wait      = 1u;
-				s_startKey.pressTick = xTaskGetTickCount();
+				//按下：只在 IDLE / READY 起算，记录时刻并清长按锁存
+				if ((chassis.state == CHS_IDLE) || (chassis.state == CHS_READY))
+				{
+					s_startKey.holding   = 1u;
+					s_startKey.longFired = 0u;
+					s_startKey.pressTick = xTaskGetTickCount();
+				}
+			}
+			else
+			{
+				//松手：未触发长按才算短按；状态可能已被后门改动，此处再判一次
+				if ((s_startKey.holding != 0u) && (s_startKey.longFired == 0u))
+				{
+					if (chassis.state == CHS_IDLE)
+					{
+						contract_PostEvent(EV_ENABLE, 0);
+					}
+					else if (chassis.state == CHS_READY)
+					{
+						contract_PostEvent(EV_START, 0);
+					}
+				}
+				s_startKey.holding = 0u;
 			}
 		}
 	}
@@ -277,12 +296,12 @@ static void input_StartKeyStep(void)
 		s_startKey.cnt = 0u;
 	}
 
-	if ((s_startKey.wait != 0u) &&
-		((xTaskGetTickCount() - s_startKey.pressTick) >= pdMS_TO_TICKS(KEY_START_DELAY_MS)))
+	//按住满长按时长即触发，不等松手；longFired 保证一次按住只触发一次
+	if ((s_startKey.holding != 0u) && (s_startKey.longFired == 0u) &&
+		((xTaskGetTickCount() - s_startKey.pressTick) >= pdMS_TO_TICKS(KEY_LONG_PRESS_MS)))
 	{
-		s_startKey.wait = 0u;
+		s_startKey.longFired = 1u;
 
-		//延时内状态可能已被后门改动，到点重新判定一次；IDLE 要连使能一起投
 		if (chassis.state == CHS_IDLE)
 		{
 			contract_PostEvent(EV_ENABLE, 0);
@@ -514,7 +533,8 @@ void input_Init(void)
 	//以当前电平为基准：上电就被压住时不产生"按下"边沿
 	s_startKey.stable    = input_PinDown(KEY_PORT, KEY_PIN);
 	s_startKey.cnt       = 0u;
-	s_startKey.wait      = 0u;
+	s_startKey.holding   = 0u;
+	s_startKey.longFired = 0u;
 	s_startKey.pressTick = 0u;
 
 	s_manualKey[0].stable = input_PinDown(KEY_MANUAL_PORT, KEY_MODE_PIN);
@@ -533,7 +553,7 @@ void input_Init(void)
  * @brief  周期处理：刷新三条通道的在线标志与丢弃计数，并扫描摁键
  * @note   本模块不做解析：字节只停在环形缓冲里、由各协议模块取用，无人取用时 lockCnt 会持续增长。
  *         串口屏通道由 screen_Step() 消费，视觉两条通道由 vision1_Step() / vision_Step() 消费。
- *         必须每周期调用 —— 摁键的消抖与自启动倒计时都按调用次数/时刻推进
+ *         必须每周期调用 —— 摁键的消抖与长按计时都按调用次数/时刻推进
  * @author camelliahm
  */
 void input_Step(void)

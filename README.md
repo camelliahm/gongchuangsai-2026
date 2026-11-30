@@ -264,6 +264,36 @@ vTaskStartScheduler() ② 启动调度器（不返回）
 "物理隔离"，不划算。**若日后升降大功率动作导致总线误码（观察 `can_TxDropCount` 异常
 增长），再考虑拆分独立总线。**
 
+> **发送邮箱只有 3 个，四台连发必须等邮箱腾出、并等前一帧真正上线**：四轮的下发一律是
+> `for 4 台` 零间隔连发（使能 / 上报配置 / 零速 / 速度）。500 kbit/s 下单帧扩展帧约 **220 µs**，
+> 几微秒跑完的循环必然丢掉尾部几条 —— 曾表现为"进 READY 后只有两台电机有反馈、
+> `can_TxDropCount` 持续增长"。
+>
+> `can_TransmitFrame()` 因此分两步等：① 邮箱满时等 `CAN_TX_MAILBOX_WAIT_US`（2 ms）重试，
+> 等不到才 `can_TxDropCount++` 丢弃；② 装入后再轮询该邮箱直到非 `Pending`，
+> **保证前一帧真的发上总线才发下一帧**（邮箱腾空只表示帧已搬进移位寄存器，不代表已上线）。
+> 帧间隔由此等于实际总线时间，驱动器才有解析余量，不再被连续帧冲击。
+>
+> ⚠ **超时一律按 DWT 周期计数换算成微秒**（`can_ElapsedUs()`），不用空转次数。
+> 用"循环次数当超时"会随优化级别漂移：同一份代码在 `-O0` 与 `-Os` 下实际等待时长可差 3~5 倍，
+> 导致 Debug 判"发送成功"、Release 判"失败"。
+> DWT 不可用时退化为固定比例粗延时并保留 `CAN_TX_LOOP_GUARD` 循环上限兜底。
+>
+> 副作用是 `chassis_SendWheelVel()` 每 5 ms 会忙等约 0.9 ms（4 × 220 µs），
+> 进 READY 时的 8 条连发约 1.8 ms（在 STATE 任务，不占 5 ms 控制环）。
+> 无节点应答的帧因 `CAN_NART = ENABLE` 立即判失败、不重传，等待时间不额外增加，
+> 失败次数记入 `can_TxAckFailCount`（仅调试器观察，不上屏）。
+>
+> ⚠ **`can_TxAckFailCount` 不能用来判断"某个地址有没有电机"**：CAN 的 ACK 槽由任何
+> 正确接收该帧的节点拉低，与该帧 ID 是否被它接受无关（ISO 11898-1）。只要总线上还有
+> 一台电机，发往任意地址的帧都会被 ACK。判断某台在不在，只能看它是否回了数据帧
+> （`chassisMotor[i].online` / `rxCount`）。
+>
+> **一次性命令另加处理余量**：使能 / 断使能 / 急停 / 上报配置在每帧发完后
+> 再等 `CAN_CMD_GAP_US`（500 µs），由 `can_SetTxGapUs()` 在批量下发前后配对设置。
+> 原因是"帧发上总线"不等于"驱动器处理完这条命令"，连续命令仍会被固件丢弃。
+> 周期速度帧必须保持余量为 0，否则 4 条 × 500 µs 会撑破 5 ms 控制环。
+
 ### 消息码表（`Data[0]` = 消息码，`Data[1..]` = 参数；即原"上位机指令功能码"）
 
 | 功能码 | 名称 | 参数 | 效果 |
@@ -437,8 +467,11 @@ Data[7]     保留填 0
 
 - **`EV_ESTOP` 不在表里**。它在 `contract_Step()` 查表之前单独拦截，任何非 ESTOP
   状态一律直接进 ESTOP。
-- **三个监视态（READY / RUNNING / BRAKING）都必须有 `EV_FAULT` 出口** —— 否则
-  看门狗投出的故障会被当作"该状态不接受的事件"静默丢弃。
+- **三个监视态（READY / RUNNING / BRAKING）都保留 `EV_FAULT` 出口** —— 表项留着是为了
+  后门或将来新增的故障源能进 `FAULT`；但四个轮子的看门狗只在 `RUNNING` / `BRAKING` 下投递它。
+- `READY` 下四轮看门狗**只刷新在线标志、不投事件**：`READY` 是启动前的确认窗口，缺台时
+  车要能停在原地让人接线重试，不能一掉线就锁进 `FAULT`。缺台的启动请求由
+  `contract_Step()` 在查表前拦下（见下方「启动前置」）。
 - `EV_ARRIVED` / `EV_FAULT` 是**内部事件**，由停稳判断与看门狗投递，上位机指令不产生它们。
 - **`EV_ENABLE` / `EV_START` 有两个来源**：板内摁键（自启动，见 §6「摁键自启动」）与 CAN 后门
   （`CMD_ENABLE` / `CMD_START`）。摁键只在 `IDLE` / `READY` 下受理，**不改变本表的迁移规则**。
@@ -463,7 +496,7 @@ Data[7]     保留填 0
 
 | 保护 | 判据 | 事件 |
 | --- | --- | --- |
-| `chassis_DriveWatchdog()` | READY/RUNNING/BRAKING 下某电机超 100 ms 没回帧 | `EV_FAULT`（唯一进 FAULT 终态的源） |
+| `chassis_DriveWatchdog()` | 四轮超 100 ms 没回帧 | `online` 置 0；`RUNNING` / `BRAKING` 下跳变沿投 `EV_FAULT`，`READY` 只观测不投 |
 | `chassis_CheckBraking()` | BRAKING 下四轮转速 < 30 RPM 且持续 200 ms | `EV_ARRIVED` |
 | `lift_Watchdog()` | READY/RUNNING 下升降轴超 200 ms 没回帧 | 只置 `lift.online=0`（**不投事件**，交导航层跳过续走） |
 | `lift_CheckArrive()` | 到位：位置窗口 + 转速 + 持续 200 ms → 清 `moving` | 无（**不投事件**） |
@@ -471,7 +504,15 @@ Data[7]     保留填 0
 > 看门狗用**跳变沿判据**：只在"在线 → 掉线"那一拍投递一次。若每 5 ms 都投，会刷爆
 > 8 深的事件队列并淹没真正的事件。
 >
-> **故障分层**：只有「四轮掉线」进 `FAULT` 终态（车动不了，物理上无法继续）；其余一切
+> `online` **只由 `chassis_HandleFeedback()` 收到真帧时置 1**，看门狗只负责超时清零 ——
+> 所以进 `READY` 后第 1 行位图从 `0000` 起步、逐台点亮，不会出现"心跳刚重置就算在线"的假读数。
+>
+> **启动前置**：`contract_Step()` 在 `READY` 下收到 `EV_START` 时先查四轮，
+> 有任何一台 `online == 0` 就吃掉这次事件，车留在 `READY`。
+> 必要性：`READY` 期间不报故障，若放行启动，那台**从头到尾没上线**的电机构不成
+> "在线 → 掉线"跳变，进了 `RUNNING` 也永远不会被抓到。
+>
+> **故障分层**：只有「四轮在 `RUNNING` / `BRAKING` 期间掉线」进 `FAULT` 终态（车动不了，物理上无法继续）；其余一切
 > 逻辑失败（段超时 / 越界 / 无色 / 未标零 / 升降轴掉线 / 取放序列超时）由导航层
 > `nav_SkipSeg()` 安全复位后**跳过本段续走**，最大限度跑完路线，不升级成整条中止。
 
@@ -490,7 +531,7 @@ Data[7]     保留填 0
 | **改场地几何**<br>区域位置、尺寸 | `APP_LOG/nav_geom.h` | 纯宏（场地坐标系下的几何、停靠点、车体尺寸、位号步距），无逻辑、无类型依赖；`nav*.c` 与 `nav_map.h` 都只引用 |
 | **加数据源**<br>第二个相机、新传感器串口 | `input.c` + `vision.c` | `InputCh_t` 加通道 + `input_Init()` 补引脚与 DMA；解析入口放进各自的 `xxx_Step()`（视觉见 `vision.c` 的 `vision_Step()`）。⚠ `input.c` 另有「摁键」小节，新增通道时不要混进去 |
 | **改串口屏协议**<br>换屏型号、加控件指令、加事件码 | `screen.c` + `screen.h` | 发送/事件宏（`SCREEN_*`）在 `screen.h`；帧长与起始码的分发在 `screen_Dispatch()` |
-| **改摁键引脚 / 延时**<br>换脚、换成板载键、改倒计时 | `input.h` | `KEY_PORT` 与 `KEY_CLK` 必须同步改，再改 `KEY_PIN`；有效电平改 `KEY_ACTIVE_LOW`；时序与接线见下文「摁键自启动」 |
+| **改摁键引脚 / 长按阈值**<br>换脚、换成板载键、改长按时长 | `input.h` | `KEY_PORT` 与 `KEY_CLK` 必须同步改，再改 `KEY_PIN`；有效电平改 `KEY_ACTIVE_LOW`；时序与接线见下文「摁键自启动」 |
 | **接避障层**<br>反应式优先级抑制 | 新建 `avoid.c`（建议） | 排在 `nav_Step()` 之后：后写的覆盖先写的即得优先级，无需新仲裁机制 |
 | **改状态屏内容** | `oled.c` | `oled_ShowStatus()` |
 | **换舵机 / 标定行程** | `servo.h` | `SERVO_PULSE_MIN_US` / `SERVO_PULSE_MAX_US` |
@@ -565,8 +606,8 @@ Data[7]     保留填 0
 | 引脚 | `PE2`（板载 1SW2；`GPIOE` 时钟由 `input_Init()` 的 `KEY_CLK` 开启） | `KEY_PORT` / `KEY_PIN` / `KEY_CLK` |
 | 有效电平 | 低电平按下（板载 10K 上拉 + 内部上拉） | `KEY_ACTIVE_LOW` / `KEY_PUPD` |
 | 消抖 | 连续 4 次同电平（控制环 5 ms → 20 ms） | `KEY_DEBOUNCE_CNT` |
-| 延时 | 3000 ms | `KEY_START_DELAY_MS` |
-| 受理状态 | 仅 `CHS_IDLE` / `CHS_READY` | `input_KeyStep()` |
+| 长按阈值 | 800 ms（按满即触发，不等松手） | `KEY_LONG_PRESS_MS` |
+| 受理状态 | 仅 `CHS_IDLE` / `CHS_READY` | `input_StartKeyStep()` |
 
 **接线**：板载 `1SW2`（`PE2` — `GND`，外部 10K 上拉到 3.3V），按下为低。
 ⚠ 板载 4 颗键是 `1SW2`~`1SW5` → `PE2`~`PE5`，换用别的键只改 `KEY_PIN`；
@@ -575,21 +616,29 @@ Data[7]     保留填 0
 
 **时序与语义**
 
-1. 按下 → 消抖 20 ms 确认 → **开始计时**。这 3 s 内车仍在 `IDLE`，**电机失能、可自由推动**。
-2. 到点**重新判定一次状态**再投事件：`IDLE` → 投 `EV_ENABLE` + `EV_START`（一步到 `RUNNING`）；
-   `READY` → 只投 `EV_START`；其余状态（3 s 内被后门改动过）**放弃本次启动**。
+1. **短按**（松手时按下时长 < `KEY_LONG_PRESS_MS`）：`IDLE` → 投 `EV_ENABLE`，进 `READY` 停住；
+   `READY` → 投 `EV_START`，进 `RUNNING`。
+2. **长按**（按满 `KEY_LONG_PRESS_MS` 即触发，不等松手）：`IDLE` → 连投 `EV_ENABLE` + `EV_START`，
+   一步到 `RUNNING`；`READY` → 投 `EV_START`。
 3. 进入 `RUNNING` 的动作里带 `nav_Start()`，于是车开始跑 `nav_map.h` 的默认路线 ——
    **摁键的实质是"开始跑那条 56 段路线"**，不是"上电就走"。
+4. 其余状态（`RUNNING` / `BRAKING` / `FAULT` / `ESTOP`）忽略。
 
-- **按下即锁存**，中途松手不取消；计时窗口内再按不生效。
+- **长按触发后锁存到松手**，一次按住只触发一次，不会因持续按住反复投事件。
 - **上电时以当前电平为基准**，所以"摁键被压住时上电"不产生按下边沿 —— 避免上电即跑车。
 - 摁键与 CAN 后门是两个平等的启动源，都只走到 `RUNNING` 这一步；`CMD_ESTOP` 的全局最高优先级
   （`contract_Step()` 里"查表之前单独处理"）不因摁键而改变。
 
-> 为什么"3 s 后再判定状态"而不是"按下就投 `EV_ENABLE`"：`EV_ENABLE` 会让四轮**立即抱死**，
-> 摆位与对准就没法做了。这 3 s 是刻意留给操作者的摆放窗口。
+> 为什么短按先停在 `READY`：`READY` 使能后四轮才开始定时上报，`chassis_DriveWatchdog()` 才能在
+> 启动前判出哪台电机没回帧。这一步**不报故障**，只把结果显示在第 1 行位图上（`1101` = `0x03` 掉线）。
+> 确认四台都在线后，再短按（或长按）才进 `RUNNING`，避免"车跑起来才发现掉线"。
 >
-> 摁键的扫描与倒计时都按"被调用次数/时刻"推进，因此 `input_Step()` **必须每周期被调用** ——
+> **四轮没全在线时启动会被吃掉**：`contract_Step()` 在 `READY` 下收到 `EV_START` 先查位图，
+> 缺任何一台就忽略这次事件，车留在 `READY` 原地不动、可以断电重接线再试。
+>
+> 不摁键时一直停在 `IDLE`：失能、可自由推车，这就是摆放/推车窗口，不需要额外的等待延时。
+>
+> 摁键的扫描按"被调用次数/时刻"推进，因此 `input_Step()` **必须每周期被调用** ——
 > 它已挂在 `contract_ControlStep()` 编排序列的第 1 步。
 
 ### 手动调参（板载按键，标定现场用）
@@ -598,7 +647,7 @@ Data[7]     保留填 0
 
 | 键 | 引脚 | 手动模式外 | 手动模式内 |
 | --- | --- | --- | --- |
-| 1SW2 | `PE2` | 一键启动（3 s 长按） | 失效（手动模式与启动互斥） |
+| 1SW2 | `PE2` | 短按进 `READY` / 长按直达 `RUNNING` | 失效（手动模式与启动互斥） |
 | 1SW3 | `PE3` | 短按切启停区 / 长按进手动 | 短按切对象 / 长按退手动 |
 | 1SW4 | `PE4` | 无 | 当前对象「减」 |
 | 1SW5 | `PE5` | 无 | 当前对象「加」 |
@@ -636,7 +685,7 @@ Data[7]     保留填 0
 | 模块 | 接入形态 | 残留前置条件 |
 | --- | --- | --- |
 | `nav`（编排层） | `nav_Step()` 在 `contract_ControlStep()` 的 RUNNING 闸门**之前**调用；启动由 `contract_OnEnter(CHS_RUNNING)` 里的 `nav_Start()` 触发；姿态环给定经黑板 `chassis.yawTarget` 传递 | **里程计标定**（`chassis_drive.h` 的轮径 / 轮距 / 轮序 / 符号）与**姿态环 PID 参数**——仍是占位值 |
-| `input`（摁键部分） | `input_Step()` 在编排序列第 1 步调用，内含 4 键消抖（自启动 + 手动调参）、3 s 自启动倒计时与手动模式状态机；手动动作经 `aux_ManualStep()` 分派到升降轴 / 夹持机构 | 无。引脚与对象映射见「摁键自启动」「手动调参」两表 |
+| `input`（摁键部分） | `input_Step()` 在编排序列第 1 步调用，内含 4 键消抖（自启动 + 手动调参）、自启动短按/长按判定与手动模式状态机；手动动作经 `aux_ManualStep()` 分派到升降轴 / 夹持机构 | 无。引脚与对象映射见「摁键自启动」「手动调参」两表 |
 | `视觉模块 1`（颜色 + 对准帧解析，`vision.c`） | `vision1_Step()` 同样挂在编排序列第 1 步；`0xF5` 帧经共用组帧 / 校验后落进 `vision1Slot` | 无。消费方是**对准段**（`nav_AlignStep()`）与**装载段的挑色步**（`nav_ColorWait()`），但 `NAV_ALIGN_KP` / 窗口 / 限速 / `NAV_COLOR_HOLD_FRAMES` 全是**占位值** |
 | `夹持机构`（`grip_seq.c`，经 `auxiliary.c` 聚合） | `aux_Step()` 在编排序列第 1 步调用 `grip_Step()`，其中含 `rot_Step()` / `tray_Step()`（旋转轴与物料盘两条斜坡，无条件推进）与 `grip_SeqStep()`（装载 / 卸载 / 取回动作序列）；安全姿态由 `contract_OnEnter()` 的 IDLE / FAULT / ESTOP 登记为 `grip_Safe()`（**不含物料盘**） | ⚠ 触发方是**装载段**（`nav_LoadStep()`，三轮 + 失败重试）；抓取 / 落盘 / 安全三个高度、夹子开合角、两条斜坡速率、三个槽位角全为**占位值** |
 | **零点确认 / 对准 / 装载 / 取放 / 横移段**（`nav_seg.c`，经 `nav.c` 分派） | 七段类型 `NAV_SEG_ALIGN` / `NAV_SEG_LOAD` / `NAV_SEG_HOME` / `NAV_SEG_UNLOAD` / `NAV_SEG_RELOAD` / `NAV_SEG_RING` / `NAV_SEG_STACK`（外加码垛用的 `NAV_SEG_STACKED`），在 `nav_SegStep()` 里各自管住超时与重试（取放三段共用 `nav_GripStep()`，横移两段共用平移判据） | ⚠ `NAV_SEG_HOME` 只等 `lift.homed`，上电自动标零后本段秒过；`NAV_SEG_LOAD` 的挑色判据与横移段的位号都依赖视觉模块 2 的任务码（取不到即跳过续走） |
@@ -878,7 +927,8 @@ SC = 从帧头到 DATA 末逐字节求和，AC = 每步 SC 再累加（均取低
 
 ⚠ `#W` 的 `dir` 是**原始方向**，不经过 `chassis_drive.h` 的 `CHASSIS_WHEEL_SIGN_*`；逐个轮子确认后把装反的那个填 `-1`，下发与反馈会同时取反，里程计不必另改。核对口径：前进时四轮同向、横移时对角同向、转向时左右两侧反向（期望转向表见 `chassis_drive.c` 逆解注释）。
 
-⚠ 单轮点动只给该轮开使能与上报。此时不要按 PE2 自启动或发使能，否则其余三轮 100 ms 内被判掉线、状态机进 `FAULT`，手动与点动都被锁死。
+⚠ 单轮点动只给该轮开使能与上报。若在 `READY` 下点动，其余三轮会显示为离线、启动请求被
+拦下（车不会走，也不会进 `FAULT`），发 `EV_DISABLE` 退回 `IDLE` 再重进 `READY` 即可恢复四轮上报。
 
 ⚠ `#R` 只改变 STATE 任务的唤醒周期，5 ms 控制环不受影响；STATE 任务仍是优先级最低的后台任务。
 

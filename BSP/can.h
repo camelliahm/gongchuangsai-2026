@@ -25,7 +25,13 @@ typedef struct {
 //接收队列深度（帧数），16 帧足以吸收一次突发
 #define CAN_RX_QUEUE_LEN	(16)					//接收队列深度（帧数）
 
-void can_SendCmd(__IO uint8_t *cmd, uint8_t len);	//多包发送：cmd = [addr, 功能码, 参数..., 校验字节]
+//多包发送：cmd = [addr, 功能码, 参数..., 校验字节]；返回最后一帧发送结果
+uint8_t can_SendCmd(__IO uint8_t *cmd, uint8_t len);
+
+//每帧发送后的额外等待(µs)：一次性命令（使能/上报配置）用，周期速度帧必须为 0
+#define CAN_CMD_GAP_US		(500u)	//一次性命令的帧间处理余量(µs)
+
+void can_SetTxGapUs(uint16_t us);	//设置帧间额外等待；批量下发前后配对使用
 
 bool can_RtosInit(void);	//创建接收队列与发送互斥锁；须在创建任务之前调用
 
@@ -44,8 +50,11 @@ bool can_RecvFrame(CAN_Frame_t *out, uint32_t timeout_ms);
 void can_TxLock(void);
 void can_TxUnlock(void);
 
-//因发送邮箱满而丢弃的帧数（诊断用）
+//因发送邮箱满而丢弃的帧数（诊断）
 extern __IO uint16_t can_TxDropCount;	//发送丢弃计数（诊断）
+
+//无节点应答 / 总线出错而发送失败的帧数（诊断）
+extern __IO uint16_t can_TxAckFailCount;	//发送失败计数（诊断）
 
 extern __IO CAN_t can;
 

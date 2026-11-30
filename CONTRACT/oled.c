@@ -283,38 +283,30 @@ void oled_ShowNum(uint8_t line, uint8_t col, int32_t num, uint8_t len)
 /**
  * @brief  组装整车状态页并刷新
  * @note   数据源：chassis（状态与目标速度）、chassisDrive（里程计）、
- *         chassisMotor[]（在线数）、lift（升降高度）
+ *         chassisMotor[]（在线位图）、lift（升降高度）
  * @author camelliahm
  */
 void oled_ShowStatus(void)
 {
-	char buf[8];
-	uint8_t online = 0u;
+	char buf[8];	//行内短串缓冲：四轮在线位图 4 位 + '\0'
 	uint8_t i;
-
-	for (i = 0u; i < CHASSIS_MOTOR_NUM; i++)
-	{
-		if (chassisMotor[i].online != 0u)
-		{
-			online++;
-		}
-	}
 
 	oled_Clear();
 
-	//行1：状态名 + 启停区号 + 四轮在线数
+	//行1：状态名 + 启停区号 + 四轮在线位图（第 1 位 = 0x01，如 "1101" = 0x03 掉线）
 	oled_ShowString(1u, 1u, contract_StateName(chassis.state));
 
 	buf[0] = 'D';
 	buf[1] = (char)('0' + input_DockSel());		//现场抽签选定的启停区：D1 / D2
 	buf[2] = '\0';
-	oled_ShowString(1u, 11u, buf);
+	oled_ShowString(1u, 9u, buf);
 
-	buf[0] = (char)('0' + online);
-	buf[1] = '/';
-	buf[2] = (char)('0' + CHASSIS_MOTOR_NUM);
-	buf[3] = '\0';
-	oled_ShowString(1u, 14u, buf);
+	for (i = 0u; i < CHASSIS_MOTOR_NUM; i++)
+	{
+		buf[i] = (chassisMotor[i].online != 0u) ? '1' : '0';
+	}
+	buf[CHASSIS_MOTOR_NUM] = '\0';
+	oled_ShowString(1u, 12u, buf);
 
 	//行2：目标底盘速度 vx / vy (mm/s)
 	oled_ShowString(2u, 1u, "V");

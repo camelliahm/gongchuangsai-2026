@@ -33,7 +33,7 @@ typedef struct {
 //初始化三条串口（时钟/GPIO/DMA/NVIC）并复位通道状态；返回后接收立即开始
 void input_Init(void);
 
-//周期处理：刷新通道状态 + 摁键扫描（含自启动倒计时）；由 contract_ControlStep() 每周期调用
+//周期处理：刷新通道状态 + 摁键扫描（自启动短按/长按）；由 contract_ControlStep() 每周期调用
 void input_Step(void);
 
 //取走原始字节：从环形缓冲拷最多 max 字节，返回实际拷贝数
@@ -53,7 +53,6 @@ const InputSlot_t *input_GetSlot(InputCh_t ch);
 #define KEY_ACTIVE_LOW		(1u)					//1 = 按下为低（内部上拉）；0 = 按下为高（内部下拉）
 #define KEY_PUPD			(KEY_ACTIVE_LOW ? GPIO_PuPd_UP : GPIO_PuPd_DOWN)	//随有效电平联动，勿单独改
 #define KEY_DEBOUNCE_CNT	(4u)					//消抖：连续同电平的扫描次数（控制环 5 ms → 20 ms）
-#define KEY_START_DELAY_MS	(3000u)					//按下到自启动的延时(ms)
 
 /*---- 手动调参摁键（PE3~PE5，丝印 MODE/DEC/INC，与 PE2 同端口，低有效）----*/
 #define KEY_MANUAL_PORT		GPIOE					//手动键所在端口（与自启动键同端口）
@@ -61,7 +60,7 @@ const InputSlot_t *input_GetSlot(InputCh_t ch);
 #define KEY_MODE_PIN		GPIO_Pin_3				//模式键（PE3，丝印 MODE）：短按切对象（手动中）/ 切启停区（非手动）/ 长按进退手动
 #define KEY_DEC_PIN			GPIO_Pin_4				//减键（PE4，丝印 DEC）
 #define KEY_INC_PIN			GPIO_Pin_5				//加键（PE5，丝印 INC）
-#define KEY_LONG_PRESS_MS	(800u)					//长按判定时长(ms)，用于进退手动模式
+#define KEY_LONG_PRESS_MS	(800u)					//长按判定时长(ms)：自启动直达 RUNNING / 进退手动
 #define KEY_ZERO_PRESS_MS	(2000u)					//双键同按判零时长(ms)：DEC+INC 同时按住达此时长才重标升降轴零点
 #define KEY_MANUAL_LIFT_STEP_MM	(5.0f)				//手动升降轴单步量(mm)，正=升/负=降
 

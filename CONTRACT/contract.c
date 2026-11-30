@@ -146,6 +146,22 @@ static void contract_Step(ChassisEvent_t ev, uint32_t param)
 		return;
 	}
 
+	/* READY 下的启动前置：四轮必须都已回帧确认在线。
+	 * READY 期间看门狗只观测不报故障，缺台时若放行 EV_START，RUNNING 里
+	 * 那台从头到尾没上线的电机构不成"在线→掉线"跳变，就永远不会报故障。
+	 * 因此缺台直接吃掉这次启动，车留在 READY —— 屏幕第 1 行的在线位图
+	 * 会指出是哪台没上来，接线后重新摁键即可。 */
+	if ((chassis.state == CHS_READY) && (ev == EV_START))
+	{
+		for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
+		{
+			if (chassisMotor[i].online == 0u)
+			{
+				return;
+			}
+		}
+	}
+
 	for (i = 0; i < ARRAY_SIZE(s_transTable); i++)
 	{
 		if ((s_transTable[i].from == chassis.state) &&
@@ -518,7 +534,7 @@ void contract_ControlStep(void)
 	//1. 各模块周期处理。输入汇聚层负责摁键自启动
 	chassis_DriveWatchdog();	//看门狗可能投递 EV_FAULT；
 	aux_Step();
-	input_Step();  //（按下延时 3 s 后投 EV_ENABLE + EV_START），并刷新三条串口的在线标志
+	input_Step();  //（短按进 READY / 长按直达 RUNNING），并刷新三条串口的在线标志
 	aux_ManualStep();  //手动调参：消费 input 的手动意图，转调升降轴/夹持机构（IDLE/READY 下受理）
 
 	/* 启停区切换：PE3 非手动短按产生一次事件，转给导航层（现场抽签结果，须在启动前设定） */

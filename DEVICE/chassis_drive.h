@@ -88,7 +88,7 @@ void chassis_ClearOnline(void);
 //解析四轮反馈帧，idx = 0~3
 void chassis_HandleFeedback(uint8_t idx, const CAN_Frame_t *f);
 
-//四轮掉线看门狗（跳变沿投 EV_FAULT）
+//四轮掉线看门狗（READY 只刷新在线标志；RUNNING/BRAKING 跳变沿投 EV_FAULT）
 void chassis_DriveWatchdog(void);
 
 //停稳判断：BRAKING 下四轮都静止 → 投 EV_ARRIVED

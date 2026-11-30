@@ -77,6 +77,7 @@ void chassis_DriveBroadcast(uint8_t action)
 	uint8_t addr;
 
 	can_TxLock();
+	can_SetTxGapUs(CAN_CMD_GAP_US);		//一次性命令，给驱动器留解析余量
 	for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
 	{
 		addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + i);
@@ -90,6 +91,7 @@ void chassis_DriveBroadcast(uint8_t action)
 			Emm_V5_En_Control(addr, (action == 1) ? true : false, false);
 		}
 	}
+	can_SetTxGapUs(0u);
 	can_TxUnlock();
 }
 
@@ -126,19 +128,22 @@ void chassis_EnableFeedback(void)
 	uint8_t i;
 
 	can_TxLock();
+	can_SetTxGapUs(CAN_CMD_GAP_US);		//一次性命令，给驱动器留解析余量
 	for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
 	{
 		Emm_V5_Auto_Return_Sys_Params_Timed((uint8_t)(CHASSIS_ADDR_MOTOR_BASE + i),
 											S_VEL,
 											CHASSIS_FB_PERIOD_MS);
 	}
+	can_SetTxGapUs(0u);
 	can_TxUnlock();
 }
 
 /**
  * @brief  把所有电机心跳重置为"现在"并清在线标志
- * @note   进入 READY 时调用：给每台电机一个完整的超时窗口，
- *         避免刚使能就被看门狗误判掉线
+ * @note   进入 READY 时调用：给每台电机一个完整的超时窗口等第一帧上报。
+ *         online 只由收帧置位，窗口内保持 0 —— 屏幕位图从 0000 起步，
+ *         收到帧的台逐位点亮
  * @author camelliahm
  */
 void chassis_ResetHeartbeat(void)
@@ -227,10 +232,15 @@ void chassis_HandleFeedback(uint8_t idx, const CAN_Frame_t *f)
 /*---- 周期任务 ----*/
 
 /**
- * @brief  反馈看门狗：电机应在线却没回帧 → 故障
+ * @brief  反馈看门狗：刷新四轮在线标志，车已开动时掉线即报故障
  * @note   仅在 READY / RUNNING / BRAKING 下判定。
- *         只在"在线 → 掉线"的跳变沿投递一次 EV_FAULT：否则每个控制
- *         周期都会投递，把 8 深的队列刷爆并淹没真正的事件。
+ *         online 只由 chassis_HandleFeedback() 收到真帧时置 1，本函数只负责
+ *         超时清零 —— 进 READY 后位图从 0000 逐台点亮，不会出现"心跳刚重置
+ *         就算在线"的假读数。
+ *         READY 只观测、不投事件：留出操作者确认哪台没上线的窗口，缺台的
+ *         启动请求由 contract_Step() 拦下。
+ *         RUNNING / BRAKING 下只在"在线 → 掉线"的跳变沿投递一次 EV_FAULT：
+ *         否则每个控制周期都会投递，把 8 深的队列刷爆并淹没真正的事件。
  * @author camelliahm
  */
 void chassis_DriveWatchdog(void)
@@ -238,6 +248,7 @@ void chassis_DriveWatchdog(void)
 	uint32_t now = xTaskGetTickCount();
 	uint8_t  i;
 	uint8_t  lost = 0;
+	uint8_t  armed;		//1 = 掉线要报故障：车已开动才报
 
 	if ((chassis.state != CHS_READY) &&
 		(chassis.state != CHS_RUNNING) &&
@@ -245,6 +256,9 @@ void chassis_DriveWatchdog(void)
 	{
 		return;
 	}
+
+	armed = ((chassis.state == CHS_RUNNING) ||
+			 (chassis.state == CHS_BRAKING)) ? 1u : 0u;
 
 	for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
 	{
@@ -256,14 +270,10 @@ void chassis_DriveWatchdog(void)
 			}
 			chassisMotor[i].online = 0;
 		}
-		else
-		{
-			chassisMotor[i].online = 1;
-		}
 	}
 
 	//只在跳变沿投递；已掉线状态下无需重复投递
-	if (lost > 0)
+	if ((armed != 0u) && (lost > 0))
 	{
 		contract_PostEvent(EV_FAULT, lost);
 	}
