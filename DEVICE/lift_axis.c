@@ -32,8 +32,10 @@ static void lift_SendMove(int32_t clk, uint16_t vel, uint8_t acc)
 	uint8_t dir;
 
 	can_TxLock();
+	can_SetTxGapUs(CAN_CMD_GAP_US);		//位置命令是多包，包间留解析余量
 	dir = (clk >= lift.pos) ? 0u : 1u;	//绝对值运动(raF=true)，方向由目标与当前位置比较得出
 	Emm_V5_Pos_Control(CHASSIS_ADDR_LIFT, dir, vel, acc, (uint32_t)clk, true, false);
+	can_SetTxGapUs(0u);
 	can_TxUnlock();
 
 	lift.target  = clk;

@@ -24,12 +24,13 @@
 /*---- 轮子方向符号：实车单轮点动确认后填，装反的轮子填 -1 ----*/
 //只改 MCU 侧的下发与反馈符号，不动驱动器参数；全 +1 表示按正常装配处理
 #define CHASSIS_WHEEL_SIGN_FL	(1.0f)	//左前(0x01)：+1 正向 / -1 反向
-#define CHASSIS_WHEEL_SIGN_FR	(1.0f)	//右前(0x02)：+1 正向 / -1 反向
+#define CHASSIS_WHEEL_SIGN_FR	(-1.0f)	//右前(0x02)：+1 正向 / -1 反向
 #define CHASSIS_WHEEL_SIGN_RL	(1.0f)	//左后(0x03)：+1 正向 / -1 反向
-#define CHASSIS_WHEEL_SIGN_RR	(1.0f)	//右后(0x04)：+1 正向 / -1 反向
+#define CHASSIS_WHEEL_SIGN_RR	(-1.0f)	//右后(0x04)：+1 正向 / -1 反向
 
 /*---- 速度指令下发参数 ----*/
-#define CHASSIS_DRIVE_ACC_DEFAULT	(20u)	//速度模式加速度(0-255，0=直接启动)
+#define CHASSIS_DRIVE_ACC_DEFAULT	(20u)	//速度模式加速度(0-255，0=直接启动)；调小=加速更缓，抑制启动电流冲击
+#define CHASSIS_SOFTSTART_MS		(100u)	//启动错时窗口(ms)：进入 RUNNING 后先逐轮放行，避免四轮同时起步拉垮电源
 #define CHASSIS_DRIVE_VEL_MAX_RPM	(500u)	//单轮速度上限(RPM)，防止指令打爆电机
 
 /*---- IMU yaw 融合参数 ----*/
@@ -66,6 +67,9 @@ extern __IO ChassisMotor_t chassisMotor[CHASSIS_MOTOR_NUM];
 /*---- 初始化 ----*/
 //里程计清零、姿态环 PID 初始化、电机槽位复位；在 contract_Init() 中调用
 void chassis_DriveInit(void);
+
+//里程计与航向清零：进入 RUNNING 时调用，让每次起步基准等价于刚复位
+void chassis_ResetOdom(void);
 
 /*---- 四台电机的动作与上报 ----*/
 //向四台驱动器广播无参数动作：0=断使能 1=使能 2=立即停止

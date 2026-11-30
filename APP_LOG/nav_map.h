@@ -98,10 +98,10 @@ static const NavSeg_t s_defaultMap[] = {	//地图
 #if NAV_TEST_PLAN
 /* 底盘动作表：验证里程计 / 转向 / 横移动作是否与指令同向（⚠ 麦轮参数未标定，量值仅示意） */
 static const NavSeg_t s_testChassisMap[] = {	//底盘动作表
-	{ NAV_SEG_FORWARD, 1000, 200, NAV_SEG_TIMEOUT_MS },				//前进 1000 mm
+	{ NAV_SEG_FORWARD, 1000, 500, NAV_SEG_TIMEOUT_MS },				//前进 1000 mm（低速死区：500 mm/s ≈ 159 RPM）
 	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
 	{ NAV_SEG_TURN,    NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地左转 90°
-	{ NAV_SEG_STRAFE,  500,  150, NAV_SEG_TIMEOUT_MS },				//右移 500 mm
+	{ NAV_SEG_STRAFE,  500,  400, NAV_SEG_TIMEOUT_MS },				//右移 500 mm
 	{ NAV_SEG_TURN,    -NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地右转回正
 	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
 	{ NAV_SEG_END,     0,    0,   0 },								//终点

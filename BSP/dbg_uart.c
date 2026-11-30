@@ -15,8 +15,8 @@
  *         全整数（mm / 0.1 度），cs = '$' 之后到 '*' 之前的字节异或
  * 命令帧：'#' 开头、'\n' 结束，回 $ACK,<命令> 或 $NAK,<命令>
  *         #M0 底盘测试表 / #M1 找路测试表 / #M9 正式表（仅 IDLE/READY 生效）
- *         #W<轮号1-4><0|1> 单轮点动（原始 dir）/ #W0 停全部（仅 IDLE/READY 生效）
- *         #P 立即发一帧 / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率
+ *         #W<轮号1-4><0|1> 单轮点动（原始 dir，单发一次；#W0 停）
+ *         #P 立即发一帧 / #Q 停周期上报（#Q1 开，上电默认停） / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率
  *         #A 切匿名协议帧 / #E 切 JustFloat 欧拉角（VOFA+ cube）/ #V 切回文本帧（上电默认文本） */
 
 /*---- 参数 ----------------------------------------*/
@@ -50,6 +50,7 @@ static uint16_t s_seq;							//遥测帧序号
 static uint32_t s_txTick;						//上一帧遥测的 tick
 static uint32_t s_periodMs = DBG_PERIOD_DEF_MS;	//遥测周期(ms)，由 #R 改写
 static uint8_t  s_mode;							//0 = VOFA 文本帧 1 = 匿名 V8 帧 2 = 欧拉 JustFloat
+static uint8_t  s_quiet = 1u;						//1 = 停周期上报（上电默认静默；#Q 停 / #Q1 开，#P 仍可手动发一帧）
 
 /*---- 中断服务：收一个字节进环形缓冲 ----------------------------------------*/
 
@@ -518,13 +519,37 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 	case 'W':
 		if ((len == 3u) && (line[2] == '0'))
 		{
-			can_TxLock();
+			__IO uint8_t cmd[8];	//0 速速度帧
+			uint8_t     retry;
+
+			//逐轮发：先 Stop_Now，再 0 速重试到发送成功，避免尾部轮子被邮箱挤掉
 			for (i = 0u; i < CHASSIS_MOTOR_NUM; i++)
 			{
-				Emm_V5_Vel_Control((uint8_t)(CHASSIS_ADDR_MOTOR_BASE + i), 0u, 0u,
-								   DBG_WHEEL_ACC, false);
+				addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + i);
+
+				can_TxLock();
+				Emm_V5_Stop_Now(addr, false);
+				can_TxUnlock();
+
+				cmd[0] = addr;
+				cmd[1] = 0xF6u;				//速度模式
+				cmd[2] = 0u;				//方向
+				cmd[3] = 0u;				//速度高字节
+				cmd[4] = 0u;				//速度低字节
+				cmd[5] = DBG_WHEEL_ACC;
+				cmd[6] = 0u;				//多机同步
+				cmd[7] = 0x6Bu;				//校验字节
+
+				can_TxLock();
+				for (retry = 0u; retry < 5u; retry++)
+				{
+					if (can_SendCmd(cmd, 8u) == CAN_TxStatus_Ok)
+					{
+						break;
+					}
+				}
+				can_TxUnlock();
 			}
-			can_TxUnlock();
 			ok = 1u;
 		}
 		else if ((len >= 4u) && (line[2] >= '1') && (line[2] <= '4') &&
@@ -534,11 +559,32 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 			addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + (uint8_t)(line[2] - '1'));
 
 			can_TxLock();
+			can_SetTxGapUs(CAN_CMD_GAP_US);	//使能 / 上报 / 速度三帧连发，帧间留余量
 			Emm_V5_En_Control(addr, true, false);
 			Emm_V5_Auto_Return_Sys_Params_Timed(addr, S_VEL, CHASSIS_FB_PERIOD_MS);
+			can_SetTxGapUs(0u);
+			can_TxUnlock();
+
+			vTaskDelay(1);	//使能与速度分开：驱动器要先完成使能才接受速度
+
+			can_TxLock();
 			Emm_V5_Vel_Control(addr, (uint8_t)(line[3] - '0'),
 							   DBG_WHEEL_RPM, DBG_WHEEL_ACC, false);
 			can_TxUnlock();
+			ok = 1u;
+		}
+		break;
+
+	case 'Q':
+		//#Q / #Q0 = 停周期上报；#Q1 = 开。不要再做成"切换"：默认已停时切换会反而打开
+		if ((len == 3u) && (line[2] == '1'))
+		{
+			s_quiet = 0u;
+			ok = 1u;
+		}
+		else if ((len == 2u) || ((len == 3u) && (line[2] == '0')))
+		{
+			s_quiet = 1u;
 			ok = 1u;
 		}
 		break;
@@ -699,8 +745,8 @@ void dbg_uart_Step(void)
 		s_len = 0u;
 	}
 
-	//遥测定时
-	if ((now - s_txTick) >= pdMS_TO_TICKS(s_periodMs))
+	//遥测定时：s_quiet = 1 时停周期上报，仍可用 #P 手动取一帧
+	if ((s_quiet == 0u) && ((now - s_txTick) >= pdMS_TO_TICKS(s_periodMs)))
 	{
 		s_txTick = now;
 		dbg_SendFrame();

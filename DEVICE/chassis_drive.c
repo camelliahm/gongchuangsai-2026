@@ -23,6 +23,8 @@ static const float s_wheelSign[CHASSIS_MOTOR_NUM] = {
 	CHASSIS_WHEEL_SIGN_RR	//右后
 };
 
+static uint8_t s_wheelTxIdx;	//启动窗口内的逐轮放行下标
+
 #define YAW_PID_KP			(20.0f)		//姿态环比例增益
 #define YAW_PID_KI			(0.0f)		//姿态环积分增益（当前未启用）
 #define YAW_PID_KD			(0.0f)		//姿态环微分增益（当前未启用）
@@ -455,14 +457,25 @@ static void chassis_InverseKinematics(int16_t vx, int16_t vy, int16_t w)
  */
 static void chassis_SendWheelVel(void)
 {
-	uint8_t i;
+	__IO uint8_t cmd[8];	//速度命令帧：[addr, 0xF6, dir, velH, velL, acc, snF, 0x6B]
+	uint8_t retry;
 	uint8_t addr;
 	uint8_t dir;
+	uint8_t first;			//本轮发送的起始轮
+	uint8_t last;			//本轮发送的结束轮（不含）
+	uint8_t i;
 	int32_t v;
 	uint16_t vel;
 
+	//全程逐轮发：每拍只给一个轮子速度，四轮 20 ms 轮一圈，避免四轮同时拉电流
+	first = s_wheelTxIdx;
+	s_wheelTxIdx = (uint8_t)((first + 1u) % CHASSIS_MOTOR_NUM);
+	last = (uint8_t)(first + 1u);
+
 	can_TxLock();
-	for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
+	can_SetTxGapUs(CAN_CMD_GAP_US);		//四轮速度逐轮发，帧间给驱动器留解析余量
+
+	for (i = first; i < last; i++)
 	{
 		addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + i);
 		v    = (int32_t)chassisDrive.wheelTarget[i];
@@ -483,8 +496,26 @@ static void chassis_SendWheelVel(void)
 			vel = (uint16_t)v;
 		}
 
-		Emm_V5_Vel_Control(addr, dir, vel, CHASSIS_DRIVE_ACC_DEFAULT, false);
+		cmd[0] = addr;
+		cmd[1] = 0xF6u;				//速度模式
+		cmd[2] = dir;
+		cmd[3] = (uint8_t)(vel >> 8);
+		cmd[4] = (uint8_t)(vel & 0xFFu);
+		cmd[5] = CHASSIS_DRIVE_ACC_DEFAULT;
+		cmd[6] = 0u;				//多机同步
+		cmd[7] = 0x6Bu;				//校验字节
+
+		//逐帧确认：发送失败重试一次
+		for (retry = 0u; retry < 2u; retry++)
+		{
+			if (can_SendCmd(cmd, 8u) == CAN_TxStatus_Ok)
+			{
+				break;
+			}
+		}
 	}
+
+	can_SetTxGapUs(0u);
 	can_TxUnlock();
 }
 
@@ -539,10 +570,7 @@ void chassis_DriveInit(void)
 		chassisDrive.wheelTarget[i] = 0;
 	}
 
-	chassisDrive.odomX       = 0.0f;
-	chassisDrive.odomY       = 0.0f;
-	chassisDrive.odomYaw     = 0.0f;
-	chassisDrive.odomYawCont = 0.0f;
+	chassis_ResetOdom();
 
 	/* 姿态环必开积分限幅（抗饱和）+ 微分先行（避免目标突变冲击）；参数顺序：
 	 * max_out / integral_limit / deadband / kp / ki / kd / A / B / 输出滤波 / 微分滤波 / 改进位掩码
@@ -556,4 +584,18 @@ void chassis_DriveInit(void)
 			 1.0f,									//输出滤波系数 1.0 = 不滤波
 			 0.5f,									//微分滤波系数
 			 (uint8_t)(Integral_Limit | Derivative_On_Measurement | DerivativeFilter));
+}
+
+/**
+ * @brief  里程计与航向清零
+ * @note   进入 RUNNING 时调用：让每次起步的位移/航向基准等价于刚复位，
+ *         否则累积的 odomYawCont 会让段判据与姿态环基准偏掉
+ * @author camelliahm
+ */
+void chassis_ResetOdom(void)
+{
+	chassisDrive.odomX       = 0.0f;
+	chassisDrive.odomY       = 0.0f;
+	chassisDrive.odomYaw     = 0.0f;
+	chassisDrive.odomYawCont = 0.0f;
 }

@@ -313,17 +313,22 @@ void oled_ShowStatus(void)
 	oled_ShowNum(2u, 2u, (int32_t)chassis.vx, 4u);
 	oled_ShowNum(2u, 9u, (int32_t)chassis.vy, 4u);
 
-	//行3：里程计位移 X / Y (mm)
-	oled_ShowString(3u, 1u, "X");
-	oled_ShowNum(3u, 2u, (int32_t)chassisDrive.odomX, 4u);
-	oled_ShowString(3u, 9u, "Y");
-	oled_ShowNum(3u, 10u, (int32_t)chassisDrive.odomY, 4u);
+	//行3：四轮逆解目标转速(RPM)，确认导航给的速度是否真的进了下发
+	oled_ShowString(3u, 1u, "W");
+	oled_ShowNum(3u, 2u, (int32_t)chassisDrive.wheelTarget[0], 3u);
+	oled_ShowNum(3u, 6u, (int32_t)chassisDrive.wheelTarget[1], 3u);
+	oled_ShowNum(3u, 10u, (int32_t)chassisDrive.wheelTarget[2], 3u);
+	oled_ShowNum(3u, 14u, (int32_t)chassisDrive.wheelTarget[3], 3u);
 
-	//行4：航向 (度) + 升降高度 (mm)
-	oled_ShowString(4u, 1u, "A");
-	oled_ShowNum(4u, 2u, (int32_t)chassisDrive.odomYaw, 4u);
-	oled_ShowString(4u, 9u, "H");
-	oled_ShowNum(4u, 10u, (int32_t)lift_GetHeightMM(), 4u);
+	//行4：里程计 X / Y (mm) + CAN 丢帧 D / ACK 失败 F
+	oled_ShowString(4u, 1u, "X");
+	oled_ShowNum(4u, 2u, (int32_t)chassisDrive.odomX, 3u);
+	oled_ShowString(4u, 6u, "Y");
+	oled_ShowNum(4u, 7u, (int32_t)chassisDrive.odomY, 3u);
+	oled_ShowString(4u, 10u, "D");
+	oled_ShowNum(4u, 11u, (int32_t)can_TxDropCount, 2u);
+	oled_ShowString(4u, 13u, "F");
+	oled_ShowNum(4u, 14u, (int32_t)can_TxAckFailCount, 2u);
 
 	oled_Refresh();
 }

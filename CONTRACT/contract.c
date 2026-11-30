@@ -102,6 +102,9 @@ static void contract_OnEnter(ChassisState_t s)
 
 	case CHS_RUNNING:
 		chassis.vx = 0; chassis.vy = 0; chassis.w = 0;
+		chassis_DriveBroadcast(1);		//再使能一次：READY 那批若丢帧，起步前补上
+		chassis_EnableFeedback();
+		chassis_ResetOdom();			//起步基准清零，等价于刚复位
 		nav_Start();	//从第 0 段重跑；实际装载由控制环在 nav_Step() 里完成
 		break;
 
