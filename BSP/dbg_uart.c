@@ -11,13 +11,16 @@
 #include "task.h"
 
 /* UART4 无线调试通道：文本 CSV 遥测 + '#' 开头命令
- * 遥测帧：$T,seq,t_ms,state,seg,type,x,y,yaw10,blocked,obst*cs\n
+ * 遥测帧：$T,seq,t_ms,state,seg,type,x,y,yaw10,blocked,obst,yawFix*cs\n
  *         全整数（mm / 0.1 度），cs = '$' 之后到 '*' 之前的字节异或
  * 命令帧：'#' 开头、'\n' 结束，回 $ACK,<命令> 或 $NAK,<命令>
  *         #M0 底盘测试表 / #M1 找路测试表 / #M9 正式表（仅 IDLE/READY 生效）
  *         #W<轮号1-4><0|1> 单轮点动（原始 dir，单发一次；#W0 停）
+ *         #Y<dir> READY 态跑纯自转 TURN 表 90°（1 逆 / 0 顺，不进 RUNNING）
+ *         #J<dir> READY 态直接发四轮速度帧自转 90°（1 逆 / 0 顺，不碰 nav）
  *         #P 立即发一帧 / #Q 停周期上报（#Q1 开，上电默认停） / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率
- *         #A 切匿名协议帧 / #E 切 JustFloat 欧拉角（VOFA+ cube）/ #V 切回文本帧（上电默认文本） */
+ *         #V0 文本帧 / #V3 四轮转速（默认）/ #V5 航向环 / #V6 四轮+航向环（8 通道），只改显示
+ *         JustFloat 模式下不回文本 ACK，命令仍可发 */
 
 /*---- 参数 ----------------------------------------*/
 #define DBG_BAUD			(115200u)				//波特率
@@ -30,6 +33,9 @@
 #define DBG_PERIOD_DEF_MS	(100u)					//默认遥测周期(ms)，即 10 Hz
 #define DBG_WHEEL_RPM		(150u)					//单轮点动速度(RPM)
 #define DBG_WHEEL_ACC		(20u)					//单轮点动加速度(0-255)
+#define DBG_SPIN_RPM		(30u)					//#J 自转速度(RPM)：慢速便于观察方向
+#define DBG_SPIN_TURN_RAD	(1.5707963f)			//#J 目标转角(rad)：同 TURN 段的固定 90°
+#define DBG_SPIN_TX_END		(12u)					//#J 起动轮询总拍数：1~4 使能 / 5~8 上报 / 9~12 速度
 
 /*---- 匿名 V8 协议（0xAB 帧）----*/
 #define DBG_ANO_HEAD		(0xABu)		//帧头
@@ -49,8 +55,13 @@ static uint32_t s_rxTick;						//最近一次收到字节的 tick
 static uint16_t s_seq;							//遥测帧序号
 static uint32_t s_txTick;						//上一帧遥测的 tick
 static uint32_t s_periodMs = DBG_PERIOD_DEF_MS;	//遥测周期(ms)，由 #R 改写
-static uint8_t  s_mode;							//0 = VOFA 文本帧 1 = 匿名 V8 帧 2 = 欧拉 JustFloat
-static uint8_t  s_quiet = 1u;						//1 = 停周期上报（上电默认静默；#Q 停 / #Q1 开，#P 仍可手动发一帧）
+static uint8_t  s_mode = 3u;						//0 = VOFA 文本帧 1 = 匿名 V8 帧 2 = 欧拉 JustFloat 3 = 四轮转速 5 = 航向环 6 = 四轮+航向环（上电默认 3）
+static uint8_t  s_quiet;							//1 = 停周期上报（上电默认发；#Q 停 / #Q1 开，#P 仍可手动发一帧）
+static uint8_t  s_spinState;						//0 = 无自转 / 1 = 逆时针 / 2 = 顺时针；#J 直接发帧用，不进 nav
+static uint8_t  s_spinTxStep;						//#J 起动的轮询游标：0 = 空闲，1~12 = 逐拍发帧中
+static uint8_t  s_spinStopStep;						//#J 停机的轮询游标：0 = 空闲，1~4 = 逐拍补零速
+static float    s_spinYaw0;							//自转起步时的 IMU yaw 积分(rad)，用于 90° 到位判断
+static uint32_t s_spinTick;							//自转起步 tick：IMU 离线时兜底超时停转
 
 /*---- 中断服务：收一个字节进环形缓冲 ----------------------------------------*/
 
@@ -245,6 +256,8 @@ static void dbg_SendText(void)
 	n = dbg_PutInt(b, n, (int32_t)nav_GetBlocked());
 	n = dbg_PutStr(b, n, ",");
 	n = dbg_PutInt(b, n, (int32_t)nav_GetObstNum());
+	n = dbg_PutStr(b, n, ",");
+	n = dbg_PutInt(b, n, (int32_t)chassisDrive.yawFix);	//姿态环输出(0.1度/s)，波形看修正量
 
 	for (i = 1u; i < n; i++)
 	{
@@ -415,6 +428,137 @@ static void dbg_SendEuler(void)
 }
 
 /**
+ * @brief  按 VOFA+ JustFloat 格式发一帧四轮实际转速
+ * @note   4 个 float：左前 / 右前 / 左后 / 右后 的 S_VEL 反馈(RPM)；
+ *         四轮同向走不直时用它看哪一轮跟不上
+ * @author camelliahm
+ */
+static void dbg_SendHeading(void)
+{
+	uint8_t b[24];
+	uint8_t n = 0u;
+	uint8_t i;
+
+	dbg_PutFloat(b, &n, (float)chassisMotor[0].vel);	//左前
+	dbg_PutFloat(b, &n, (float)chassisMotor[1].vel);	//右前
+	dbg_PutFloat(b, &n, (float)chassisMotor[2].vel);	//左后
+	dbg_PutFloat(b, &n, (float)chassisMotor[3].vel);	//右后
+
+	b[n++] = 0x00u;
+	b[n++] = 0x00u;
+	b[n++] = 0x80u;
+	b[n++] = 0x7Fu;
+
+	for (i = 0u; i < n; i++)
+	{
+		dbg_PutChar((char)b[i]);
+	}
+}
+
+/**
+ * @brief  按 VOFA+ JustFloat 发一帧"四轮 + 航向环"混合量
+ * @note   8 个 float：左前/右前/左后/右后实测转速(RPM) → 实际航向(°) → 目标航向(°)
+ *         → 姿态环输出(°/s) → 实测角速度(°/s)；
+ *         一屏同时看"轮子在干什么"和"航向被纠成什么样"，横移抢输出时最有用
+ * @author camelliahm
+ */
+static void dbg_SendMix(void)
+{
+	float   gyr[3];
+	uint8_t b[40];
+	uint8_t n = 0u;
+	uint8_t i;
+
+	imu_filter_GetGyrRaw(gyr);
+
+	for (i = 0u; i < (uint8_t)CHASSIS_MOTOR_NUM; i++)
+	{
+		dbg_PutFloat(b, &n, (float)chassisMotor[i].vel);
+	}
+
+	dbg_PutFloat(b, &n, chassisDrive.odomYawCont);
+	dbg_PutFloat(b, &n, chassis.yawTarget);
+	dbg_PutFloat(b, &n, chassisDrive.yawFix / 10.0f);
+	dbg_PutFloat(b, &n, IMU_YAW_SIGN * gyr[2] * 57.29578f);
+
+	b[n++] = 0x00u;
+	b[n++] = 0x00u;
+	b[n++] = 0x80u;
+	b[n++] = 0x7Fu;
+
+	for (i = 0u; i < n; i++)
+	{
+		dbg_PutChar((char)b[i]);
+	}
+}
+
+/**
+ * @brief  按 VOFA+ JustFloat 发一帧航向环诊断量
+ * @note   4 个 float：实际航向(°) / 目标航向(°) / 姿态环输出(°/s) / 实测角速度(°/s)；
+ *         用来看转向到底卡在"饱和不减速"还是"刹车点太晚"
+ * @author camelliahm
+ */
+static void dbg_SendYaw(void)
+{
+	float   gyr[3];
+	uint8_t b[24];
+	uint8_t n = 0u;
+	uint8_t i;
+
+	imu_filter_GetGyrRaw(gyr);
+
+	dbg_PutFloat(b, &n, chassisDrive.odomYawCont);
+	dbg_PutFloat(b, &n, chassis.yawTarget);
+	dbg_PutFloat(b, &n, chassisDrive.yawFix / 10.0f);
+	dbg_PutFloat(b, &n, IMU_YAW_SIGN * gyr[2] * 57.29578f);
+
+	b[n++] = 0x00u;
+	b[n++] = 0x00u;
+	b[n++] = 0x80u;
+	b[n++] = 0x7Fu;
+
+	for (i = 0u; i < n; i++)
+	{
+		dbg_PutChar((char)b[i]);
+	}
+}
+
+/**
+ * @brief  给单台驱动器下发自转速度帧（#J 起停轮询发送用）
+ * @param  idx 轮序号 0=左前 1=右前 2=左后 3=右后
+ * @param  vel RPM，0 = 停转
+ * @note   必须过装反表：右前/右后物理装反，不取反的话左右反向会被抵消成四轮同向直行
+ * @author camelliahm
+ */
+static void dbg_SendSpinOne(uint8_t idx, uint16_t vel)
+{
+	static const float sign[CHASSIS_MOTOR_NUM] = {	//复用正式下发的装反表
+		CHASSIS_WHEEL_SIGN_FL,
+		CHASSIS_WHEEL_SIGN_FR,
+		CHASSIS_WHEEL_SIGN_RL,
+		CHASSIS_WHEEL_SIGN_RR,
+	};
+	static const float logic[CHASSIS_MOTOR_NUM] = {	//逆时针时各轮逻辑方向：左退(-1) / 右进(+1)
+		-1.0f, 1.0f, -1.0f, 1.0f
+	};
+	float dir;
+
+	if (idx >= (uint8_t)CHASSIS_MOTOR_NUM)
+	{
+		return;
+	}
+
+	dir = (((s_spinState == 1u) ? logic[idx] : -logic[idx]) * sign[idx]);	//物理下发方向
+
+	can_TxLock();
+	can_SetTxGapUs(CAN_CMD_GAP_US);
+	Emm_V5_Vel_Control((uint8_t)(CHASSIS_ADDR_MOTOR_BASE + idx),
+					   (dir > 0.0f) ? 0u : 1u, vel, DBG_WHEEL_ACC, false);
+	can_SetTxGapUs(0u);
+	can_TxUnlock();
+}
+
+/**
  * @brief  按当前模式发一帧遥测
  * @author camelliahm
  */
@@ -427,6 +571,18 @@ static void dbg_SendFrame(void)
 	else if (s_mode == 2u)
 	{
 		dbg_SendEuler();
+	}
+	else if (s_mode == 3u)
+	{
+		dbg_SendHeading();
+	}
+	else if (s_mode == 5u)
+	{
+		dbg_SendYaw();
+	}
+	else if (s_mode == 6u)
+	{
+		dbg_SendMix();
 	}
 	else
 	{
@@ -491,19 +647,21 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 		ok = 1u;
 		break;
 
-	case 'A':
-		s_mode = 1u;		//切匿名 V8 帧（0xF1 XY + 0xF2 状态）
-		ok = 1u;
-		break;
-
-	case 'E':
-		s_mode = 2u;		//切 VOFA+ JustFloat：3 个 float（roll/pitch/yaw，度）
-		ok = 1u;
-		break;
-
+	/*
+	 * #V<模式>：切换 JustFloat 遥测内容，只影响显示，不动控制。
+	 *   0 = 文本 CSV（$T 帧，含 yaw10 / yawFix，可直接贴日志）
+	 *   3 = 四轮实测转速(RPM)，上电默认
+	 *   5 = 航向环：实际航向 / 目标航向 / 姿态环输出(°/s) / 实测角速度(°/s)
+	 *   6 = 四轮 + 航向环合并 8 通道：四轮 RPM → 实际航向 → 目标航向 → yawFix → 角速度
+	 */
 	case 'V':
-		s_mode = 0u;		//切回 VOFA 文本帧
-		ok = 1u;
+		if ((len == 3u) &&
+			((line[2] == '0') || (line[2] == '3') ||
+			 (line[2] == '5') || (line[2] == '6')))
+		{
+			s_mode = (uint8_t)(line[2] - '0');
+			ok = 1u;
+		}
 		break;
 
 	case 'B':
@@ -590,8 +748,55 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 		break;
 
 	case 'X':
+		if (s_spinState != 0u)
+		{
+			s_spinState    = 0u;	//先清标志，避免周期检查再补发一次零速
+			s_spinTxStep   = 0u;	//未发完的起动帧一并作废
+			s_spinStopStep = 1u;	//停机也逐拍发：每拍一台，四拍覆盖四轮
+		}
 		contract_PostEvent(EV_STOP, 0);
 		ok = 1u;
+		break;
+
+	/*
+	 * #Y<dir>：READY 态跑纯自转 TURN 表，1 = 逆时针、0 = 顺时针。
+	 * 装订「一个 TURN + END」的表后由 nav 推进、姿态环执行，
+	 * 与正式 TURN 段共用同一套判据；不投 EV_START，状态机停在 READY，
+	 * 因此不会碰正式地图与 RUNNING 下的编排。转 90° 到位自动停。
+	 */
+	case 'Y':
+		if ((len == 3u) &&
+			((line[2] == '0') || (line[2] == '1')) &&
+			(chassis.state == CHS_READY))
+		{
+			nav_TestSpin((line[2] == '1') ? 1u : 0u);
+			s_spinStopStep = 0u;	//#J 未发完的停机零速作废，避免与 nav 下发抢同一台
+			ok = 1u;
+		}
+		break;
+
+	/*
+	 * #J<dir>：READY 态直接给四轮发速度帧自转 90°，1 = 逆时针、0 = 顺时针。
+	 * 不装订导航表、不投状态机事件、不进 RUNNING；
+	 * 起动帧（使能 / 上报 / 速度）不在本函数里连发，只置轮询游标，
+	 * 由 dbg_uart_Step() 每拍发一帧，避免瞬间挤占总线；
+	 * 角度读 imu_filter 现成 yaw 积分，够 90° 自动停（与 #Y 互为备份手段）。
+	 */
+	case 'J':
+		if ((len == 3u) &&
+			((line[2] == '0') || (line[2] == '1')) &&
+			(chassis.state == CHS_READY))
+		{
+			float euler[3];
+
+			imu_filter_GetEuler(euler);
+			s_spinYaw0     = euler[0];
+			s_spinState    = (line[2] == '1') ? 1u : 2u;
+			s_spinTick     = xTaskGetTickCount();
+			s_spinTxStep   = 1u;	//从第 1 拍起逐帧下发，帧间由本函数的下次调用天然隔开
+			s_spinStopStep = 0u;	//上一轮没停完的零速作废，避免与起动帧抢同一台
+			ok = 1u;
+		}
 		break;
 
 	case 'M':
@@ -641,7 +846,11 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 		break;
 	}
 
-	dbg_Ack(cmd, ok);
+	//JustFloat 模式不回文本 ACK：否则 $ACK 会混进二进制帧把波形打乱
+	if ((s_mode != 3u) && (s_mode != 5u) && (s_mode != 6u))
+	{
+		dbg_Ack(cmd, ok);
+	}
 }
 
 /*---- 对外接口 ----------------------------------------*/
@@ -750,6 +959,93 @@ void dbg_uart_Step(void)
 	{
 		s_txTick = now;
 		dbg_SendFrame();
+	}
+
+	/*
+	 * #J 起动轮询：每拍只发一帧 —— 1~4 使能、5~8 开上报、9~12 发速度，
+	 * 12 拍发完置闲。与"一条命令里连发 12 帧"相比，帧间自然拉开一个本轮周期，
+	 * 既不给总线制造突发，也不阻塞 STATE 任务
+	 */
+	if (s_spinTxStep != 0u)
+	{
+		uint8_t idx  = (uint8_t)((s_spinTxStep - 1u) & 3u);		//本拍的轮号
+		uint8_t ph   = (uint8_t)((s_spinTxStep - 1u) >> 2);		//0 = 使能 1 = 上报 2 = 速度
+		uint8_t addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + idx);
+
+		if (chassis.state != CHS_READY)
+		{
+			s_spinTxStep = 0u;	//离开 READY 立即中断，避免把自转速度带进别的状态
+			s_spinState  = 0u;
+		}
+		else
+		{
+			if (ph == 0u)
+			{
+				can_TxLock();
+				can_SetTxGapUs(CAN_CMD_GAP_US);
+				Emm_V5_En_Control(addr, true, false);
+				can_SetTxGapUs(0u);
+				can_TxUnlock();
+			}
+			else if (ph == 1u)
+			{
+				can_TxLock();
+				can_SetTxGapUs(CAN_CMD_GAP_US);
+				Emm_V5_Auto_Return_Sys_Params_Timed(addr, S_VEL, CHASSIS_FB_PERIOD_MS);
+				can_SetTxGapUs(0u);
+				can_TxUnlock();
+			}
+			else
+			{
+				dbg_SendSpinOne(idx, DBG_SPIN_RPM);		//内部自带锁，不嵌套
+			}
+
+			s_spinTxStep++;
+			if (s_spinTxStep > DBG_SPIN_TX_END)
+			{
+				s_spinTxStep = 0u;
+			}
+		}
+	}
+
+	//#J 自转：直接读 imu_filter 现成 yaw 积分判到位；转够 90° 或超时即转入停机轮询
+	//（等起动帧轮询发完再看，否则速度帧还没下发就可能在原地"判到位"）
+	if ((s_spinState != 0u) && (s_spinTxStep == 0u))
+	{
+		float euler[3];
+		float diff;
+
+		if (chassis.state != CHS_READY)
+		{
+			s_spinState    = 0u;
+			s_spinStopStep = 1u;
+		}
+		else
+		{
+			imu_filter_GetEuler(euler);
+			diff = euler[0] - s_spinYaw0;
+			if ((diff > DBG_SPIN_TURN_RAD) || (diff < -DBG_SPIN_TURN_RAD) ||
+				((now - s_spinTick) > pdMS_TO_TICKS(3000u)))
+			{
+				s_spinState    = 0u;
+				s_spinStopStep = 1u;
+			}
+		}
+	}
+
+	/*
+	 * #J 停机轮询：每拍只给一台驱动器下发零速，四拍走完整圈。
+	 * 与起动同一套路数 —— 不在一拍里连发四帧，不给总线制造突发
+	 */
+	if (s_spinStopStep != 0u)
+	{
+		dbg_SendSpinOne((uint8_t)(s_spinStopStep - 1u), 0u);	//内部自带锁
+
+		s_spinStopStep++;
+		if (s_spinStopStep > (uint8_t)CHASSIS_MOTOR_NUM)
+		{
+			s_spinStopStep = 0u;
+		}
 	}
 }
 

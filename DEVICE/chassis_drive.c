@@ -3,6 +3,7 @@
 #include "PID_Mod.h"
 #include "imu_filter.h"
 #include "bmi088.h"
+#include "math.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -24,11 +25,18 @@ static const float s_wheelSign[CHASSIS_MOTOR_NUM] = {
 };
 
 static uint8_t s_wheelTxIdx;	//启动窗口内的逐轮放行下标
+static uint8_t s_brakeTxIdx;	//停机逐轮放行下标
 
-#define YAW_PID_KP			(20.0f)		//姿态环比例增益
+#define YAW_PID_KP			(80.0f)		//姿态环比例增益：误差 >7° 时制动曲线已占主导，本项只管最后几度，取小以免带滞后时来回摆
 #define YAW_PID_KI			(0.0f)		//姿态环积分增益（当前未启用）
-#define YAW_PID_KD			(0.0f)		//姿态环微分增益（当前未启用）
-#define YAW_PID_OUT_MAX		(200.0f)	//姿态修正量上限(0.1度/s 单位)
+#define YAW_PID_KD			(2000.0f)	//姿态环微分增益：按测量值微分，约合 1.0×(°/s) 速率阻尼，吃掉到位段的回摆
+#define YAW_PID_OUT_MAX		(2400.0f)	//角速度上限(0.1度/s 单位) = 240°/s ≈ 224 RPM，也是制动曲线的封顶
+#define YAW_BRAKE_DEG_S2	(150.0f)	//转向制动曲线角减速度(度/s²)：按实车可达角速度整定（实测命令 235°/s 只转出 130°/s，麦轮原地转打滑约 45%）
+#define YAW_FINE_DEG		(8.0f)		//末段蠕行区(度)：进入后把允许角速度压到 YAW_FINE_DEG_S
+#define YAW_FINE_DEG_S		(20.0f)		//末段蠕行允许角速度(度/s)：降到位速度，轮子才来得及在窗口内停住
+#define YAW_STRAFE_FIX_MAX	(200.0f)	//纯横移时的航向修正上限(0.1度/s)=20°/s（折算约 73 mm/s，占 250 横移的 29%）：再大就会把一组轮压停
+#define YAW_STRAFE_FF_GAIN	(0.050f)	//横移前馈增益((°/s)/(mm/s))：右移 +vx 时给负 w，抵掉辊子滑移的偏航力矩（实测约 12.5°/s @250）
+#define YAW_STRAFE_FIX_ENABLE	(1)		//1 = 横移期间也纠航向（受 YAW_STRAFE_FIX_MAX 限幅，航向有界）；0 = 屏蔽（无反馈，偏差会无限累积，只作短测）
 
 /*---- 内部换算 ----*/
 
@@ -98,24 +106,23 @@ void chassis_DriveBroadcast(uint8_t action)
 }
 
 /**
- * @brief  向四台驱动器下发零速（软停），由驱动器按 acc 斜率自行减速
+ * @brief  向一台驱动器下发零速（软停），由驱动器按 acc 斜率自行减速
  * @note   Emm_V5_Vel_Control 的 vel=0 是合法命令，效果是"目标速度 0"而非急停；
  *         与 chassis_DriveBroadcast(2)（Stop_Now 立即停止）区分。
- *         BRAKING 期间须由控制环逐周期调用：只发一次会被同一周期内
- *         已进入 chassis_DriveStep() 的残留速度指令覆盖
+ *         逐轮放行：每调用一次只停一台，四拍走完整圈（与启动窗口同一套路数），
+ *         不给总线制造四帧突发。BRAKING 期间控制环逐周期调用本函数，天然轮询；
+ *         单次调用只停一轮，调用方须连发够 CHASSIS_MOTOR_NUM 次才能覆盖四轮
  * @author camelliahm
  */
 void chassis_BrakeWheels(void)
 {
-	uint8_t i;
 	uint8_t addr;
 
+	addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + s_brakeTxIdx);
+	s_brakeTxIdx = (uint8_t)((s_brakeTxIdx + 1u) % CHASSIS_MOTOR_NUM);
+
 	can_TxLock();
-	for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
-	{
-		addr = (uint8_t)(CHASSIS_ADDR_MOTOR_BASE + i);
-		Emm_V5_Vel_Control(addr, 0, 0, CHASSIS_DRIVE_ACC_DEFAULT, false);
-	}
+	Emm_V5_Vel_Control(addr, 0, 0, CHASSIS_DRIVE_ACC_DEFAULT, false);
 	can_TxUnlock();
 }
 
@@ -185,7 +192,8 @@ void chassis_ClearOnline(void)
  *           0x35 = S_VEL 实时转速（2 字节，有符号）
  *           0x36 = S_CPOS 实时位置（4 字节，有符号）
  *           0x3A = S_FLAG 状态标志位（1 字节）
- *         ⚠ 回包字节序按 ZDT 手册的大端约定书写，需上硬件实测确认
+ *         ⚠ 0x35 / 0x36 的回包可能是"符号 + 数据"（手册写法）也可能是纯数据，
+ *           本函数按 DLC 兼容两种；解析错会让里程计不动，直线段永远走不到头
  * @author camelliahm
  */
 void chassis_HandleFeedback(uint8_t idx, const CAN_Frame_t *f)
@@ -199,7 +207,21 @@ void chassis_HandleFeedback(uint8_t idx, const CAN_Frame_t *f)
 	switch (f->Data[0])
 	{
 	case 0x35:	//S_VEL 实时转速
-		if (f->DLC >= 3)
+		/* ZDT 手册的回包是"符号 + 高字节 + 低字节"（符号 00 = 正、非 0 = 负），
+		 * 但实车 CAN 帧可能省略符号位。按 DLC 兼容两种：>=4 视为带符号位，
+		 * ==3 视为两字节补码。⚠ 里程计与停稳判据都吃这个值，解析错会导致走不完 */
+		if (f->DLC >= 4u)
+		{
+			int16_t v = (int16_t)(((uint16_t)f->Data[2] << 8) | (uint16_t)f->Data[3]);
+
+			if (f->Data[1] != 0u)
+			{
+				v = (int16_t)(-v);
+			}
+
+			m->vel = (s_wheelSign[idx] < 0.0f) ? (int16_t)(-v) : v;
+		}
+		else if (f->DLC >= 3u)
 		{
 			int16_t v = (int16_t)(((uint16_t)f->Data[1] << 8) | (uint16_t)f->Data[2]);
 
@@ -208,7 +230,21 @@ void chassis_HandleFeedback(uint8_t idx, const CAN_Frame_t *f)
 		break;
 
 	case 0x36:	//S_CPOS 实时位置
-		if (f->DLC >= 5)
+		if (f->DLC >= 6u)
+		{
+			int32_t p = (int32_t)(((uint32_t)f->Data[2] << 24) |
+								  ((uint32_t)f->Data[3] << 16) |
+								  ((uint32_t)f->Data[4] <<  8) |
+								   (uint32_t)f->Data[5]);
+
+			if (f->Data[1] != 0u)
+			{
+				p = -p;
+			}
+
+			m->pos = (s_wheelSign[idx] < 0.0f) ? -p : p;
+		}
+		else if (f->DLC >= 5u)
 		{
 			int32_t p = (int32_t)(((uint32_t)f->Data[1] << 24) |
 								  ((uint32_t)f->Data[2] << 16) |
@@ -361,15 +397,20 @@ static void chassis_UpdateOdom(void)
 
 	/* 车体坐标系位移（简化正解）：
 	 *   dy(纵向) = 四轮平均
-	 *   dx(横向) = (右前 + 左后 - 左前 - 右后) / 4
-	 * 轮序：0=左前 1=右前 2=左后 3=右后 */
+	 *   dx(横向) = (左前 + 右后 - 右前 - 左后) / 4
+	 * 轮序：0=左前 1=右前 2=左后 3=右后
+	 * ⚠ 横向项的符号必须与逆解一致：右移时 v0/v3 为正、v1/v2 为负，正解取
+	 *   (v0+v3-v1-v2)/4 才得 +x；反了会让横移段的里程计往反方向涨，
+	 *   "剩余位移"越走越大，段永远判不到头 */
 	dy = (d[0] + d[1] + d[2] + d[3]) * 0.25f;
-	dx = (d[1] + d[2] - d[0] - d[3]) * 0.25f;
+	dx = (d[0] + d[3] - d[1] - d[2]) * 0.25f;
 
-	//偏航：左右两侧速度差 / 轮距 → 角度增量(度)
+	/* 偏航：左右两侧速度差 / 两倍轮心到车心距离 → 角度增量(度)。
+	 * 麦轮原地转时每轮线速度 = w·(LX+LY)，左右差 = 2·w·(LX+LY)，
+	 * 故分母是 2×(LX+LY)，不是轮距 —— 用轮距会算成两倍 */
 	vLeft  = (d[0] + d[2]) * 0.5f;
 	vRight = (d[1] + d[3]) * 0.5f;
-	dyaw   = ((vRight - vLeft) / CHASSIS_TRACK_WIDTH_MM) * (180.0f / 3.14159265f);
+	dyaw   = ((vRight - vLeft) / (2.0f * (CHASSIS_LX_MM + CHASSIS_LY_MM))) * (180.0f / 3.14159265f);
 
 	/* 把位移增量投影到世界坐标系（用当前 yaw 旋转）。
 	 * 用泰勒展开算 sin/cos，避免引入 math 库的重型 sinf/cosf；
@@ -382,11 +423,10 @@ static void chassis_UpdateOdom(void)
 	chassisDrive.odomX += dx * c - dy * s;
 	chassisDrive.odomY += dx * s + dy * c;
 
-	/* 航向互补融合：陀螺仪提供短期角速度增量（无打滑、响应快），
-	 * 里程计提供长期绝对航向（不漂）。用同一个 gamma 把两者合成：
-	 *   yaw = (1-γ)·(yaw + ω_gyr·dt)  +  γ·yaw_odom
-	 * ⚠ 陀螺仪 yaw 符号(IMU_YAW_SIGN)须依安装朝向实测后校准，装反则融合打架。
-	 * 结果仍走连续域：单调累加，跨 ±180 不跳变，导航到位判据与姿态环
+	/* 航向只由陀螺仪角速度积分得到。轮速差 dyaw 不再掺进来 —— 姿态环的输出
+	 * 就是轮速差，再把它当航向测量等于把执行量当反馈量，闭环自激。
+	 * ⚠ 陀螺仪 yaw 符号(IMU_YAW_SIGN)须依安装朝向实测后校准。
+	 * 结果走连续域：单调累加，跨 ±180 不跳变，导航到位判据与姿态环
 	 * 的误差才有意义（否则 179°→-180° 会算出几百度的假误差） */
 	{
 		float gyr[3], gyrYawDeg, dt;
@@ -395,17 +435,15 @@ static void chassis_UpdateOdom(void)
 
 		if (bmi088Ok != 0u)
 		{
-			//用 imu_filter 低通后的角速度：滤掉噪声，同时避免同一周期重复读 SPI
-			imu_filter_GetGyr(gyr);
+			//航向积分用原始角速度：低通值在 5ms/α=0.15 下滞后约 30ms，
+			//240°/s 就是 7° 的航向滞后 —— 姿态环据此刹车必然冲过目标
+			imu_filter_GetGyrRaw(gyr);
 			gyrYawDeg = IMU_YAW_SIGN * gyr[2] * (180.0f / 3.14159265f);	//rad/s → 度/s
-			chassisDrive.odomYawCont =
-				(1.0f - CHASSIS_YAW_FUSION_GAMMA) * (chassisDrive.odomYawCont + gyrYawDeg * dt)
-				+ CHASSIS_YAW_FUSION_GAMMA * (chassisDrive.odomYawCont + dyaw);
+			chassisDrive.odomYawCont += gyrYawDeg * dt;
 		}
 		else
 		{
-			/* IMU 不在线：退回纯里程计航向。
-			 * 若仍按融合公式算，陀螺仪读 0 会把 Δyaw 压到 γ 倍，转向反馈近乎冻结 */
+			//IMU 不在线时的兜底：没有别的航向源，只能退回轮速差推算
 			chassisDrive.odomYawCont += dyaw;
 		}
 	}
@@ -467,13 +505,24 @@ static void chassis_SendWheelVel(void)
 	int32_t v;
 	uint16_t vel;
 
-	//全程逐轮发：每拍只给一个轮子速度，四轮 20 ms 轮一圈，避免四轮同时拉电流
-	first = s_wheelTxIdx;
-	s_wheelTxIdx = (uint8_t)((first + 1u) % CHASSIS_MOTOR_NUM);
-	last = (uint8_t)(first + 1u);
+	//启动窗口内逐轮放行：四轮依次起步，避免同时启动把电源拉垮；窗口过后四轮同发
+	if ((xTaskGetTickCount() - chassis.stateTick) < pdMS_TO_TICKS(CHASSIS_SOFTSTART_MS))
+	{
+		first = s_wheelTxIdx;
+		s_wheelTxIdx = (uint8_t)((first + 1u) % CHASSIS_MOTOR_NUM);
+		last  = (uint8_t)(first + 1u);
+	}
+	else
+	{
+		first = 0u;
+		last  = (uint8_t)CHASSIS_MOTOR_NUM;
+	}
 
 	can_TxLock();
-	can_SetTxGapUs(CAN_CMD_GAP_US);		//四轮速度逐轮发，帧间给驱动器留解析余量
+	/* 周期速度帧也必须留 500µs 帧间余量：驱动器要时间解析上一帧，
+	 * 去掉后自转/直行都会丢命令（实测连自转都废）。虽然这让四轮指令
+	 * 拉开约 2.4 ms，但可靠性优先，不要为省时间删掉 */
+	can_SetTxGapUs(CAN_CMD_GAP_US);
 
 	for (i = first; i < last; i++)
 	{
@@ -542,9 +591,56 @@ void chassis_DriveStep(void)
 	if (yawFix >  YAW_PID_OUT_MAX) { yawFix =  YAW_PID_OUT_MAX; }
 	if (yawFix < -YAW_PID_OUT_MAX) { yawFix = -YAW_PID_OUT_MAX; }
 
-	wCmd = (int16_t)((float)chassis.w + yawFix);
+	/* 4. 制动曲线：允许角速度按剩余角度开方衰减 w_allow = sqrt(2·a·|e|)。
+	 *    只靠 P 项时误差 15° 内仍要求 240°/s，驱动器按 acc 斜坡根本减不下来，
+	 *    必然冲过目标再往回拉 —— 上板表现就是到位后刹不住、来回摆头。
+	 *    注意只限"朝目标冲"的方向：反向制动若也限成这么小，回摆的能量就
+	 *    压不住，要来回好几下才收得住（实测就是这样）。
+	 *    末段再叠一条蠕行上限：到位前 8° 只给 20°/s，否则轮子还没减速到零
+	 *    就已经到目标，必然冲过去（实测：到位瞬间轮子仍在转）。 */
+	{
+		float eDeg = chassis.yawTarget - chassisDrive.odomYawCont;
+		float eAbs = (eDeg < 0.0f) ? -eDeg : eDeg;
+		float allow;	//本拍允许的角速度(0.1度/s)
 
-	//4. 麦轮逆解 + 下发
+		allow = sqrtf(2.0f * YAW_BRAKE_DEG_S2 * eAbs) * 10.0f;	//度/s → 0.1度/s
+		if (eAbs < YAW_FINE_DEG)
+		{
+			float fine = YAW_FINE_DEG_S * 10.0f;	//末段蠕行：降到位速度，滞后与机械滑移都按比例缩小
+
+			if (allow > fine) { allow = fine; }
+		}
+		if (allow > YAW_PID_OUT_MAX) { allow = YAW_PID_OUT_MAX; }
+
+		if ((yawFix * eDeg) > 0.0f)
+		{
+			if (yawFix >  allow) { yawFix =  allow; }
+			if (yawFix < -allow) { yawFix = -allow; }
+		}
+	}
+
+	/* 5. 纯横移（vx≠0、vy=0）时的航向修正：逆解里姿态和横移是**代数相加**的，
+	 *    纠偏份额太大就会把一组轮压停（分组发力/甩头甩尾），所以必须限幅；
+	 *    但也不能像开关=0 那样彻底断开 —— 没有反馈时偏差会无限累积（实测能转出 90°）。 */
+	if ((chassis.vx != 0) && (chassis.vy == 0))
+	{
+#if YAW_STRAFE_FIX_ENABLE
+		/* 前馈：横移本身带一个与 vx 成正比的偏航力矩（辊子横向滑移），
+		 * 先用固定增益抵掉大头，反馈只修残差 —— 否则反馈要独自扛下全部扰动，
+		 * 输出就会去抢横移的份额，表现为分组发力或航向来回摆。 */
+		yawFix += -(YAW_STRAFE_FF_GAIN * (float)chassis.vx) * 10.0f;
+
+		if (yawFix >  YAW_STRAFE_FIX_MAX) { yawFix =  YAW_STRAFE_FIX_MAX; }
+		if (yawFix < -YAW_STRAFE_FIX_MAX) { yawFix = -YAW_STRAFE_FIX_MAX; }
+#else
+		yawFix = 0.0f;
+#endif
+	}
+
+	wCmd = (int16_t)((float)chassis.w + yawFix);
+	chassisDrive.yawFix = yawFix;	//诊断：OLED 显示姿态环输出
+
+	//6. 麦轮逆解 + 下发
 	chassis_InverseKinematics(chassis.vx, chassis.vy, wCmd);
 	chassis_SendWheelVel();
 }

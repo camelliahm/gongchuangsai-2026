@@ -35,6 +35,7 @@ typedef struct {
 	uint32_t		segTick;		//当前段开始的 tick
 	uint16_t		hold;			//判据需持续的控制周期数
 	uint8_t			pendStart;		//1 = 收到启动请求，等控制环上下文里装载
+	uint8_t			brakeStep;		//停机逐轮放行剩余拍数：>0 时每拍补一台零速
 
 	//航向不再本层维护：直接用 chassisDrive.odomYawCont（连续域）
 	float			targetYaw;		//本段目标航向(度)

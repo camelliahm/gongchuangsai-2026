@@ -320,15 +320,11 @@ void oled_ShowStatus(void)
 	oled_ShowNum(3u, 10u, (int32_t)chassisDrive.wheelTarget[2], 3u);
 	oled_ShowNum(3u, 14u, (int32_t)chassisDrive.wheelTarget[3], 3u);
 
-	//行4：里程计 X / Y (mm) + CAN 丢帧 D / ACK 失败 F
-	oled_ShowString(4u, 1u, "X");
-	oled_ShowNum(4u, 2u, (int32_t)chassisDrive.odomX, 3u);
-	oled_ShowString(4u, 6u, "Y");
-	oled_ShowNum(4u, 7u, (int32_t)chassisDrive.odomY, 3u);
-	oled_ShowString(4u, 10u, "D");
-	oled_ShowNum(4u, 11u, (int32_t)can_TxDropCount, 2u);
-	oled_ShowString(4u, 13u, "F");
-	oled_ShowNum(4u, 14u, (int32_t)can_TxAckFailCount, 2u);
+	//行4：实际航向 A（度，±180）+ 姿态环输出 E（0.1°/s，非 0 = 修正在起作用）
+	oled_ShowString(4u, 1u, "A");
+	oled_ShowNum(4u, 2u, (int32_t)chassisDrive.odomYaw, 3u);
+	oled_ShowString(4u, 6u, "E");
+	oled_ShowNum(4u, 7u, (int32_t)chassisDrive.yawFix, 4u);
 
 	oled_Refresh();
 }

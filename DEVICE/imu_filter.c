@@ -6,9 +6,11 @@
 
 /* IMU 滤波：一阶低通去噪 + 互补滤波解算姿态。
  * 陀螺仪积分得短期姿态（噪声累积会漂），加速度计反推重力方向得长期姿态（稳但怕振动），
- * 按 β 加权融合，抑制漂移又滤掉振动。 */
+ * 按 β 加权融合，抑制漂移又滤掉振动。
+ * 例外：航向（yaw）用原始角速度积分，不低通 —— 低通的相位滞后会原样变成航向读数滞后。 */
 
-static float s_lpf_gyr[3];	//陀螺仪低通后的角速度
+static float s_lpf_gyr[3];	//陀螺仪低通后的角速度（pitch/roll 与显示用）
+static float s_raw_gyr[3];	//最近一帧原始角速度（航向积分用，不经过低通）
 static float s_lpf_acc[3];	//加速度计低通后的加速度
 static float s_euler[3];	//当前姿态（rad）：yaw/pitch/roll
 static uint32_t s_lastTick;	//上次更新的 tick，用于算 dt
@@ -22,6 +24,7 @@ static uint8_t s_dtValid;	//1 = tick 基准已建立（首次 Update 后置位�
 void imu_filter_Init(void)
 {
 	s_lpf_gyr[0] = 0.0f; s_lpf_gyr[1] = 0.0f; s_lpf_gyr[2] = 0.0f;
+	s_raw_gyr[0] = 0.0f; s_raw_gyr[1] = 0.0f; s_raw_gyr[2] = 0.0f;
 	s_lpf_acc[0] = 0.0f; s_lpf_acc[1] = 0.0f; s_lpf_acc[2] = 0.0f;
 	s_euler[0] = 0.0f; s_euler[1] = 0.0f; s_euler[2] = 0.0f;
 	s_lastTick = 0u;
@@ -58,6 +61,8 @@ void imu_filter_Update(float gyr[3], float acc[3], float euler[3])
 	}
 
 	/*---- 1. 一阶低通去噪 ----*/
+	s_raw_gyr[0] = gyr[0]; s_raw_gyr[1] = gyr[1]; s_raw_gyr[2] = gyr[2];
+
 	s_lpf_gyr[0] += IMU_LPF_ALPHA_GYR * (gyr[0] - s_lpf_gyr[0]);
 	s_lpf_gyr[1] += IMU_LPF_ALPHA_GYR * (gyr[1] - s_lpf_gyr[1]);
 	s_lpf_gyr[2] += IMU_LPF_ALPHA_GYR * (gyr[2] - s_lpf_gyr[2]);
@@ -70,7 +75,7 @@ void imu_filter_Update(float gyr[3], float acc[3], float euler[3])
 	}
 
 	/*---- 2. 陀螺仪积分（短期姿态）----*/
-	s_euler[0] += s_lpf_gyr[2] * dt;	//yaw 绕 z 轴
+	s_euler[0] += s_raw_gyr[2] * dt;	//yaw 绕 z 轴：用原始值，低通会带来约 30ms 滞后（240°/s 时是 7°）
 	s_euler[1] += s_lpf_gyr[0] * dt;	//pitch 绕 x 轴
 	s_euler[2] += s_lpf_gyr[1] * dt;	//roll 绕 y 轴
 
@@ -152,6 +157,20 @@ void imu_filter_GetGyr(float gyr[3])
 	gyr[0] = s_lpf_gyr[0];
 	gyr[1] = s_lpf_gyr[1];
 	gyr[2] = s_lpf_gyr[2];
+}
+
+/**
+ * @brief  读回原始（未低通）角速度
+ * @param  gyr 输出 rad/s（x/y/z）
+ * @note   航向积分必须用这一路：低通在 5ms/α=0.15 下约 30ms 滞后，
+ *         240°/s 时会把航向读数拖后 7°，姿态环据此刹车必然冲过目标
+ * @author camelliahm
+ */
+void imu_filter_GetGyrRaw(float gyr[3])
+{
+	gyr[0] = s_raw_gyr[0];
+	gyr[1] = s_raw_gyr[1];
+	gyr[2] = s_raw_gyr[2];
 }
 
 /**

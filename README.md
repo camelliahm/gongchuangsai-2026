@@ -584,8 +584,9 @@ Data[7]     保留填 0
 
 运行时由 `nav_Init()` 装载（`nav_Load()` 可换任意表）。
 
-> 转向段显式给 `timeout = NAV_TURN_TIMEOUT_MS`：姿态环一阶时间常数约 5 s，**180° 约需 24 s**，
-> 超过默认的 20 s 单段超时。平移/停留段用默认 `NAV_SEG_TIMEOUT_MS`，保持较紧的卡死检测。
+> 转向段显式给 `timeout = NAV_TURN_TIMEOUT_MS`：姿态环按 `sqrt(2·a·|e|)` 制动曲线限速
+> （`chassis_drive.c` 的 `YAW_BRAKE_DEG_S2`，须 ≤ 实车可实现的角减速度），到位时间随该值变化，
+> 超时只作兜底。平移/停留段用默认 `NAV_SEG_TIMEOUT_MS`，保持较紧的卡死检测。
 > 零点确认 / 对准 / 装载 / 取放 / 横移段同样**必须显式给**（`NAV_HOME_TIMEOUT_MS` /
 > `NAV_ALIGN_TIMEOUT_MS` / `NAV_LOAD_TIMEOUT_MS` / `NAV_UNLOAD_TIMEOUT_MS` /
 > `NAV_RELOAD_TIMEOUT_MS` / `NAV_RING_TIMEOUT_MS`）—— 它们比默认的 20 s 长，段超时只作兜底。
@@ -885,7 +886,7 @@ Data[7]     保留填 0
 
 | 模式 | 用途 | 帧 |
 | --- | --- | --- |
-| VOFA 文本（`#V`） | 时间轴波形 | `$T,seq,t_ms,state,seg,type,x,y,yaw10,blocked,obst*cs\n` |
+| VOFA 文本（`#V`） | 时间轴波形 | `$T,seq,t_ms,state,seg,type,x,y,yaw10,blocked,obst,yawFix*cs\n` |
 | 匿名 V8（`#A`） | XY 路径 / 状态（匿名上位机） | 0xF1 路径帧 + 0xF2 状态帧（只用灵活格式帧） |
 
 | 项 | 取值 |
@@ -898,7 +899,7 @@ Data[7]     保留填 0
 **VOFA 文本帧**（默认 10 Hz，全整数：mm / 0.1°）：
 
 ```text
-$T,seq,t_ms,state,seg,type,x,y,yaw10,blocked,obst*cs\n
+$T,seq,t_ms,state,seg,type,x,y,yaw10,blocked,obst,yawFix*cs\n
 ```
 
 `x/y` 为车心场地坐标，`yaw10` 为车头相对场地的航向，`blocked` 为堵边位图，
@@ -924,6 +925,7 @@ SC = 从帧头到 DATA 末逐字节求和，AC = 每步 SC 再累加（均取低
 | `#R5` / `#R10` / `#R20` / `#R50` | 改遥测频率；STATE 任务的等待周期随之变化 |
 | `#A` / `#V` | 切匿名 V8 帧 / 切回 VOFA 文本帧 |
 | `#E` | 切 VOFA+ **JustFloat** 欧拉角：3 个 float（roll / pitch / yaw，单位度）+ 帧尾 `00 00 80 7F`；协议选 JustFloat，cube 控件用欧拉角模式绑 I0/I1/I2 |
+| `#H` | 切 VOFA+ **JustFloat** 航向调试：3 个 float（实际航向 ° / 姿态环输出 °/s / 纵向速度 mm/s）；波形直接看航向是否被修正 |
 | `#W<轮号1-4><0\|1>` / `#W0` | 单轮点动（**单发一次**）：轮号 1~4 → `0x01`~`0x04`，`dir` 为驱动器原始方向（不经轮子符号）；`#W0` 停全部四轮（仅 IDLE / READY 生效） |
 
 ⚠ `#W` 的 `dir` 是**原始方向**，不经过 `chassis_drive.h` 的 `CHASSIS_WHEEL_SIGN_*`；逐个轮子确认后把装反的那个填 `-1`，下发与反馈会同时取反，里程计不必另改。核对口径：前进时四轮同向、横移时对角同向、转向时左右两侧反向（期望转向表见 `chassis_drive.c` 逆解注释）。

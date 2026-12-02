@@ -104,7 +104,6 @@ static void contract_OnEnter(ChassisState_t s)
 		chassis.vx = 0; chassis.vy = 0; chassis.w = 0;
 		chassis_DriveBroadcast(1);		//再使能一次：READY 那批若丢帧，起步前补上
 		chassis_EnableFeedback();
-		chassis_ResetOdom();			//起步基准清零，等价于刚复位
 		nav_Start();	//从第 0 段重跑；实际装载由控制环在 nav_Step() 里完成
 		break;
 
@@ -567,7 +566,9 @@ void contract_ControlStep(void)
 	nav_Step();
 
 	//5. 按状态驱动底盘
-	if (chassis.state == CHS_RUNNING)
+	/* 测试自转（#Y）是唯一在 READY 驱动底盘的场景：它装订的是只含 TURN 段的表，
+	 * 姿态环转到位即停；标志为 0 时行为与正式流程完全一致 */
+	if ((chassis.state == CHS_RUNNING) || (nav_TestSpinActive() != 0u))
 	{
 		chassis_DriveStep();	//里程计 → 逆运动学 → 姿态环 → 下发四轮
 	}

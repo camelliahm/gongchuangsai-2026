@@ -98,10 +98,10 @@ static const NavSeg_t s_defaultMap[] = {	//地图
 #if NAV_TEST_PLAN
 /* 底盘动作表：验证里程计 / 转向 / 横移动作是否与指令同向（⚠ 麦轮参数未标定，量值仅示意） */
 static const NavSeg_t s_testChassisMap[] = {	//底盘动作表
-	{ NAV_SEG_FORWARD, 1000, 500, NAV_SEG_TIMEOUT_MS },				//前进 1000 mm（低速死区：500 mm/s ≈ 159 RPM）
+	{ NAV_SEG_FORWARD, 1200, 300, NAV_SEG_TIMEOUT_MS },				//前进 1200 mm（两块 600 瓷砖，便于量）
 	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
 	{ NAV_SEG_TURN,    NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地左转 90°
-	{ NAV_SEG_STRAFE,  500,  400, NAV_SEG_TIMEOUT_MS },				//右移 500 mm
+	{ NAV_SEG_STRAFE,  1200, 250, NAV_SEG_TIMEOUT_MS },				//右移 1200 mm（250 mm/s：太慢反而黏滑、姿态更偏）
 	{ NAV_SEG_TURN,    -NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地右转回正
 	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
 	{ NAV_SEG_END,     0,    0,   0 },								//终点
@@ -118,6 +118,18 @@ static const NavSeg_t s_testPathMap[] = {	//找路表
 	{ NAV_SEG_END, 0, 0, 0 },																	//终点
 };
 #define NAV_TEST_PATH_NUM		((uint16_t)(sizeof(s_testPathMap) / sizeof(s_testPathMap[0])))		//找路表段数
+
+/* 纯自转表：只有一个 TURN 段，供 #Y 验证顺/逆时针与姿态环方向 */
+static const NavSeg_t s_spinCcwMap[] = {	//逆时针自转表
+	{ NAV_SEG_TURN,  NAV_MAP_TURN_90,  0, NAV_TURN_TIMEOUT_MS },	//原地左转 90°
+	{ NAV_SEG_END,   0, 0, 0 },										//终点
+};
+static const NavSeg_t s_spinCwMap[] = {		//顺时针自转表
+	{ NAV_SEG_TURN,  -NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地右转 90°
+	{ NAV_SEG_END,   0, 0, 0 },										//终点
+};
+#define NAV_SPIN_CCW_NUM	((uint16_t)(sizeof(s_spinCcwMap) / sizeof(s_spinCcwMap[0])))	//逆时针自转表段数
+#define NAV_SPIN_CW_NUM		((uint16_t)(sizeof(s_spinCwMap) / sizeof(s_spinCwMap[0])))		//顺时针自转表段数
 #endif
 
 #endif

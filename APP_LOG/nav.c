@@ -9,6 +9,7 @@
 /*---- 内部状态（跨文件共享，声明在 nav_priv.h）----------------------------------------*/
 
 Nav_t s_nav;
+static uint8_t s_testSpin;		//1 = READY 态测试自转中：nav_Step 不因"非 RUNNING"归位
 
 /**
  * @brief  本段逻辑失败：安全复位机构后跳过本段并续走，不投事件
@@ -47,6 +48,17 @@ void nav_SkipSeg(void)
 		chassis.vx = 0;
 		chassis.vy = 0;
 		chassis.w  = 0;
+
+		//测试自转（超时也会走到这里）：清标志让控制环停手，零速交由 brakeStep 分拍补，
+		//否则最后一条速度帧会留在驱动器里让轮子一直转
+		if (s_testSpin != 0u)
+		{
+			s_testSpin      = 0u;
+			s_nav.brakeStep = (uint8_t)CHASSIS_MOTOR_NUM;
+			s_nav.state     = NAV_IDLE;
+			return;
+		}
+
 		contract_PostEvent(EV_STOP, 0);
 		s_nav.state = NAV_DONE;
 		return;
@@ -509,7 +521,7 @@ static void nav_Begin(void)
 
 	//起点固定为抽签启停区（图上的 S 节点）；世界 +X 与里程计航向的对位也在此确立
 	s_nav.curNode    = NAV_NODE_S;
-	s_nav.yaw0       = chassisDrive.odomYawCont;
+	s_nav.yaw0       = nav_WrapDeg(chassisDrive.odomYawCont);	//与 startYaw 同用 ±180 域，避免连续/归一化混算
 	s_nav.hopBlocked = 0u;
 	s_nav.hopLen     = 0u;
 	s_nav.hopBackMM  = 0;
@@ -602,7 +614,7 @@ bool nav_LoadDefault(void)
 
 /**
  * @brief  装订调试测试表
- * @param  plan NAV_TEST_CHASSIS 或 NAV_TEST_PATH
+ * @param  plan 测试表号 NAV_TEST_CHASSIS / PATH / SPIN_CCW / SPIN_CW
  * @retval true = 已装订；false = 未编译测试表或表号非法
  * @note   测试表由 NAV_TEST_PLAN 开关编译，默认 0 时一律返回 false
  * @author camelliahm
@@ -618,6 +630,16 @@ bool nav_LoadTest(uint8_t plan)
 	if (plan == (uint8_t)NAV_TEST_PATH)
 	{
 		return nav_Load(s_testPathMap, NAV_TEST_PATH_NUM);
+	}
+
+	if (plan == (uint8_t)NAV_TEST_SPIN_CCW)
+	{
+		return nav_Load(s_spinCcwMap, NAV_SPIN_CCW_NUM);
+	}
+
+	if (plan == (uint8_t)NAV_TEST_SPIN_CW)
+	{
+		return nav_Load(s_spinCwMap, NAV_SPIN_CW_NUM);
 	}
 #else
 	(void)plan;
@@ -674,9 +696,64 @@ void nav_Abort(void)
 {
 	s_nav.state = NAV_ABORT;
 
+	if (s_testSpin != 0u)
+	{
+		s_testSpin      = 0u;	//先清标志，控制环当拍即停手
+		s_nav.brakeStep = (uint8_t)CHASSIS_MOTOR_NUM;	//零速改由 nav_Step 逐拍补，四拍覆盖四轮
+	}
+	s_testSpin = 0u;
+
 	chassis.vx = 0;
 	chassis.vy = 0;
 	chassis.w  = 0;
+}
+
+/**
+ * @brief  启动 READY 态纯自转测试：装订「一个 TURN + END」表
+ * @param  dir 1 = 逆时针、0 = 顺时针
+ * @note   与 nav_Start() 同样只投启动请求，实际装载在控制环上下文里完成。
+ *         置位测试标志后 nav_Step() 在 READY 下也继续推进 TURN 段，
+ *         姿态环判据与正式 TURN 段完全一致；跑完自动清标志、停在 READY
+ * @author camelliahm
+ */
+void nav_TestSpin(uint8_t dir)
+{
+#if NAV_TEST_PLAN
+	bool ok;
+
+	if (dir != 0u)
+	{
+		ok = nav_Load(s_spinCcwMap, NAV_SPIN_CCW_NUM);
+	}
+	else
+	{
+		ok = nav_Load(s_spinCwMap, NAV_SPIN_CW_NUM);
+	}
+
+	if (ok == true)
+	{
+		/* 复用下发的启动错时窗口：chassis_SendWheelVel() 只在"进入状态后
+		 * CHASSIS_SOFTSTART_MS 内"逐轮放行，READY 的 stateTick 早已过期，
+		 * 不刷新就会退化成四轮同时发。刷新后自转也走逐轮放行 */
+		chassis.stateTick = xTaskGetTickCount();
+
+		s_nav.state     = NAV_IDLE;
+		s_nav.pendStart = 1u;	//交由控制环上下文装载，与 nav_Start() 同路径
+		s_testSpin      = 1u;
+	}
+#else
+	(void)dir;
+#endif
+}
+
+/**
+ * @brief  查询测试自转是否进行中
+ * @retval 1 = 进行中；0 = 无
+ * @author camelliahm
+ */
+uint8_t nav_TestSpinActive(void)
+{
+	return s_testSpin;
 }
 
 /**
@@ -692,6 +769,16 @@ void nav_Step(void)
 {
 	uint32_t tmo;
 
+	/* 停机逐轮放行：每拍补一台零速，四拍走完整圈。
+	 * 放在一切状态判定之前 —— 收尾后 state 已不是 NAV_RUN，这里若也 return，
+	 * 剩余几轮的残留速度就没人覆盖了。制动期间不接受新的启动请求 */
+	if (s_nav.brakeStep != 0u)
+	{
+		chassis_BrakeWheels();
+		s_nav.brakeStep--;
+		return;
+	}
+
 	//启动请求在本上下文消费：装载过程不会被状态机任务打断
 	if (s_nav.pendStart)
 	{
@@ -705,7 +792,9 @@ void nav_Step(void)
 	}
 
 	//一旦离开 RUNNING（故障 / 急停 / 被停车），立即交出控制权
-	if (chassis.state != CHS_RUNNING)
+	//测试自转是唯一例外：READY 下照常推进，好让 TURN 段在不起步整车的前提下转完
+	if ((chassis.state != CHS_RUNNING) &&
+		!((s_testSpin != 0u) && (chassis.state == CHS_READY)))
 	{
 		nav_Abort();
 		return;
@@ -745,6 +834,18 @@ void nav_Step(void)
 		chassis.vx = 0;
 		chassis.vy = 0;
 		chassis.w  = 0;
+
+		//测试自转：转完直接回空闲，停在 READY 等下一次命令。
+		//不置 NAV_DONE —— 否则会被状态机的"READY && NAV_DONE → 回 IDLE"收尾逻辑踢走。
+		//先清标志让控制环停手，零速交由 brakeStep 逐拍补发，四拍覆盖四轮
+		if (s_testSpin != 0u)
+		{
+			s_testSpin      = 0u;
+			s_nav.brakeStep = (uint8_t)CHASSIS_MOTOR_NUM;
+			s_nav.state     = NAV_IDLE;
+			return;
+		}
+
 		contract_PostEvent(EV_STOP, 0);		//复用现成的减速停链路收尾
 		s_nav.state = NAV_DONE;
 		return;

@@ -51,7 +51,7 @@ typedef enum {
 /*---- 参数 ----*/
 #define NAV_SEG_MAX			(96u)		//单张地图最大航段数
 #define NAV_CTRL_PERIOD_MS	(5u)		//须与 CHASSIS_CTRL_PERIOD_MS 一致
-#define NAV_TURN_WINDOW_DEG	(2.0f)		//转向到位窗口(度)
+#define NAV_TURN_WINDOW_DEG	(3.0f)		//转向到位窗口(度)
 #define NAV_TURN_HOLD_MS	(200u)		//转向到位后需保持的时长
 #define NAV_DECEL_MM		(80)		//剩余距离小于此值即降速，减小过冲
 #define NAV_DECEL_VEL		(120)		//降速后的速度(mm/s)
@@ -60,10 +60,12 @@ typedef enum {
 
 /*---- 调试测试表（仅 UART4 调试通道用）----*/
 #ifndef NAV_TEST_PLAN
-#define NAV_TEST_PLAN		(0)			//1 = 编译底盘动作表与找路表，nav_LoadTest() 才有效
+#define NAV_TEST_PLAN		(1)			//1 = 编译底盘动作表与找路表，nav_LoadTest() 才有效
 #endif
 #define NAV_TEST_CHASSIS	(1u)		//测试表号：底盘动作（前进 / 转向 / 横移 / 停留）
 #define NAV_TEST_PATH		(2u)		//测试表号：只走 HOP，验证找路与障碍记忆
+#define NAV_TEST_SPIN_CCW	(3u)		//测试表号：纯自转 90° 逆时针
+#define NAV_TEST_SPIN_CW	(4u)		//测试表号：纯自转 90° 顺时针
 
 /*---- 对准段（NAV_SEG_ALIGN）：⚠ 除窗口外全为占位值，待实测 ----*/
 #define NAV_ALIGN_TOL_MM		(10)		//对准到位窗口(mm)：前后 / 左右同时进入才算居中
@@ -144,6 +146,13 @@ void nav_Abort(void);
 //把导航状态复位回 IDLE（不装订地图、不清统计），供任务收尾回 IDLE 后复用
 void nav_Reset(void);
 
+//READY 态跑纯自转 TURN 表（不进 RUNNING）：dir 1 = 逆时针、0 = 顺时针
+//姿态环判据与正式 TURN 段完全一致，跑完回 READY 停住
+void nav_TestSpin(uint8_t dir);
+
+//1 = 测试自转进行中；控制环据此在 READY 也驱动底盘，为 0 时行为与正式流程一致
+uint8_t nav_TestSpinActive(void);
+
 //控制环周期调用（5ms）。须置于 RUNNING 闸门之前，见 .c 内说明
 void nav_Step(void);
 
@@ -174,7 +183,7 @@ void    nav_ClearObst(void);		//清障碍记忆与堵边位图
 
 /*---- 地图装订（调试通道换表用）----*/
 bool nav_LoadDefault(void);			//装订正式路线表
-bool nav_LoadTest(uint8_t plan);	//装订测试表：NAV_TEST_CHASSIS / NAV_TEST_PATH
+bool nav_LoadTest(uint8_t plan);	//装订测试表：NAV_TEST_CHASSIS / NAV_TEST_PATH / NAV_TEST_SPIN_CCW / NAV_TEST_SPIN_CW
 #endif
 
 #endif
