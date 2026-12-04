@@ -3,10 +3,10 @@
 //通道 → 复用源（PC6/PC7/PC8 依次对应 TIM3 CH1/CH2/CH3）
 static const uint16_t s_src[SERVO_NUM] = { GPIO_PinSource6, GPIO_PinSource7, GPIO_PinSource8 };	//三路舵机的引脚源（CH1 / CH2 / CH3）
 
-//每通道量程：CH1/CH2 是 180° 舵机，CH3 是 270° 舵机（车载物料盘）
-static const float s_degMax[SERVO_NUM]   = { SERVO_ANGLE_MAX, SERVO_ANGLE_MAX, SERVO_ANGLE_MAX_CH3 };		//各通道角度量程(°)
-static const uint16_t s_usMin[SERVO_NUM] = { SERVO_PULSE_MIN_US, SERVO_PULSE_MIN_US, SERVO_PULSE_MIN_US_CH3 };	//各通道最小脉宽(us)
-static const uint16_t s_usMax[SERVO_NUM] = { SERVO_PULSE_MAX_US, SERVO_PULSE_MAX_US, SERVO_PULSE_MAX_US_CH3 };	//各通道最大脉宽(us)
+//每通道量程：CH1 旋转轴 / CH3 车载物料盘是 270° 舵机，CH2 夹子是 180° 舵机
+static const float s_degMax[SERVO_NUM]   = { SERVO_ANGLE_MAX_CH1, SERVO_ANGLE_MAX_CH2, SERVO_ANGLE_MAX_CH3 };	//各通道角度量程(°)
+static const uint16_t s_usMin[SERVO_NUM] = { SERVO_PULSE_MIN_US_CH1, SERVO_PULSE_MIN_US_CH2, SERVO_PULSE_MIN_US_CH3 };	//各通道最小脉宽(us)
+static const uint16_t s_usMax[SERVO_NUM] = { SERVO_PULSE_MAX_US_CH1, SERVO_PULSE_MAX_US_CH2, SERVO_PULSE_MAX_US_CH3 };	//各通道最大脉宽(us)
 
 //每通道上电初始角（°）：与 servo.h 的 SERVO_INIT_DEG_* 对应
 static const float s_initDeg[SERVO_NUM] = {
@@ -57,7 +57,7 @@ void servo_Init(void)
 	o.TIM_OCMode      = TIM_OCMode_PWM1;
 	o.TIM_OutputState = TIM_OutputState_Enable;
 	o.TIM_OCPolarity  = TIM_OCPolarity_High;
-	o.TIM_Pulse       = SERVO_PULSE_MIN_US;
+	o.TIM_Pulse       = SERVO_PULSE_INIT_US;
 	TIM_OC1Init(TIM3, &o);
 	TIM_OC2Init(TIM3, &o);
 	TIM_OC3Init(TIM3, &o);

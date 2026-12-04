@@ -9,18 +9,28 @@
 
 /*---- 脉宽 ↔ 角度标定：按通道给，不同型号舵机行程不同 ----*/
 #define SERVO_FREQ_HZ		(50u)		//舵机标准频率
-#define SERVO_PULSE_MIN_US	(500u)		//CH1/CH2 最小角度对应脉宽
-#define SERVO_PULSE_MAX_US	(2500u)		//CH1/CH2 最大角度对应脉宽
-#define SERVO_ANGLE_MAX		(180.0f)	//CH1/CH2 脉宽范围对应的角度
 
-//CH3（通道索引 2，PC8）单独标定：车载物料盘用 270° 舵机，量程与另两路不同
+//CH1（通道索引 0，PC6）：旋转轴用 270° 舵机
+#define SERVO_PULSE_MIN_US_CH1	(500u)		//CH1 最小角度对应脉宽(us)  ⚠ 待实测
+#define SERVO_PULSE_MAX_US_CH1	(2500u)		//CH1 最大角度对应脉宽(us)  ⚠ 待实测
+#define SERVO_ANGLE_MAX_CH1		(270.0f)	//CH1 脉宽范围对应的角度(°)：270° 舵机
+
+//CH2（通道索引 1，PC7）：夹子用 180° 舵机
+#define SERVO_PULSE_MIN_US_CH2	(500u)		//CH2 最小角度对应脉宽(us)
+#define SERVO_PULSE_MAX_US_CH2	(2500u)		//CH2 最大角度对应脉宽(us)
+#define SERVO_ANGLE_MAX_CH2		(180.0f)	//CH2 脉宽范围对应的角度(°)：180° 舵机
+
+//CH3（通道索引 2，PC8）：车载物料盘用 270° 舵机
 #define SERVO_PULSE_MIN_US_CH3	(500u)		//CH3 最小角度对应脉宽(us)  ⚠ 待实测
 #define SERVO_PULSE_MAX_US_CH3	(2500u)		//CH3 最大角度对应脉宽(us)  ⚠ 待实测
-#define SERVO_ANGLE_MAX_CH3		(270.0f)	//CH3 脉宽范围对应的角度
+#define SERVO_ANGLE_MAX_CH3		(270.0f)	//CH3 脉宽范围对应的角度(°)
+
+//TIM_OCxInit 的初始脉宽(us)：随后由 SERVO_INIT_DEG_* 覆盖
+#define SERVO_PULSE_INIT_US	(500u)
 
 /*---- 上电初始角：servo_Init() 直接给出，避免上电先落在最小脉宽再摆到工作位 ----*/
 /* 三路都取安全姿态，与 grip_Init() / grip_Safe() 一致；改夹持机构标定时须同步这三项 */
-#define SERVO_INIT_DEG_CH1	(90.0f)		//CH1 旋转轴：安全位，须与 GRIP_ROT_SAFE_DEG 一致
+#define SERVO_INIT_DEG_CH1	(135.0f)	//CH1 旋转轴：270° 舵机中点（安全位），须与 GRIP_ROT_SAFE_DEG 一致
 #define SERVO_INIT_DEG_CH2	(10.0f)		//CH2 夹子：张开（安全），须与 GRIP_JAW_OPEN_DEG 一致
 #define SERVO_INIT_DEG_CH3	(90.0f)		//CH3 物料盘：须与 GRIP_TRAY_POWERON_DEG 一致
 
@@ -32,7 +42,7 @@
 //初始化（时钟、GPIO 复用、PWM 输出）
 void servo_Init(void);
 
-//设置角度（度，0~SERVO_ANGLE_MAX，越界截断）；返回 false = 通道号非法
+//设置角度（度，0~该通道量程，越界截断）；返回 false = 通道号非法
 bool servo_SetAngle(uint8_t ch, float deg);
 
 //直接设置脉宽（us），用于标定行程或驱动非标准舵机

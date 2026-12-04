@@ -60,14 +60,14 @@ typedef enum {
 
 	/*---- 夹持机构指令（0x30~0x3F）：只影响舵机机构，不触发底盘状态机迁移 ----*/
 	//除 CMD_GRIP_ABORT / CMD_GRIP_SAFE 外，仅在 READY / RUNNING 下生效
-	CMD_GRIP_LOAD	= 0x30,		//参数无：跑一轮装载（取料 → 转 180° → 落盘 → 回 90°）
+	CMD_GRIP_LOAD	= 0x30,		//参数无：跑一轮装载（取料 → 转 225° → 落盘 → 回 135°）
 	CMD_GRIP_ABORT	= 0x31,		//参数无：中止装载动作序列（保持当前姿态）
-	CMD_GRIP_SAFE	= 0x32,		//参数无：安全姿态（旋转 90° + 夹子张开 + 中止序列）
+	CMD_GRIP_SAFE	= 0x32,		//参数无：安全姿态（旋转 135° + 夹子张开 + 中止序列）
 	CMD_GRIP_OPEN	= 0x33,		//参数无：夹子张开
 	CMD_GRIP_CLOSE	= 0x34,		//参数无：夹子夹紧
-	CMD_GRIP_ROTPICK= 0x35,		//参数无：旋转轴 → 取料位(0°)
-	CMD_GRIP_ROTPLACE=0x36,		//参数无：旋转轴 → 落盘位(180°)
-	CMD_GRIP_ROTSAFE= 0x37,		//参数无：旋转轴 → 安全位(90°)
+	CMD_GRIP_ROTPICK= 0x35,		//参数无：旋转轴 → 取料位(45°)
+	CMD_GRIP_ROTPLACE=0x36,		//参数无：旋转轴 → 落盘位(225°)
+	CMD_GRIP_ROTSAFE= 0x37,		//参数无：旋转轴 → 安全位(135°)
 } ChassisCmd_t;
 
 /*---- 消息处理器（按段注册到 contract.c 的 s_routeTable[]）----*/

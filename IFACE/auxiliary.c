@@ -238,7 +238,7 @@ void aux_ManualStep(void)
 
 	case MANUAL_ROT:
 	{
-		//三档逐级切换：0° ↔ 90° ↔ 180°，到端点只回中间档
+		//三档逐级切换：45° ↔ 135° ↔ 225°，到端点只回中间档
 		float now = grip.rotNow;
 		float tgt;
 
@@ -246,13 +246,13 @@ void aux_ManualStep(void)
 		{
 			if (now < GRIP_ROT_SAFE_DEG - GRIP_ROT_TOL_DEG)			tgt = GRIP_ROT_SAFE_DEG;
 			else if (now < GRIP_ROT_PLACE_DEG - GRIP_ROT_TOL_DEG)	tgt = GRIP_ROT_PLACE_DEG;
-			else													tgt = GRIP_ROT_SAFE_DEG;	//180 → 90
+			else													tgt = GRIP_ROT_SAFE_DEG;	//225 → 135
 		}
 		else
 		{
 			if (now > GRIP_ROT_SAFE_DEG + GRIP_ROT_TOL_DEG)			tgt = GRIP_ROT_SAFE_DEG;
 			else if (now > GRIP_ROT_PICK_DEG + GRIP_ROT_TOL_DEG)	tgt = GRIP_ROT_PICK_DEG;
-			else													tgt = GRIP_ROT_SAFE_DEG;	//0 → 90
+			else													tgt = GRIP_ROT_SAFE_DEG;	//45 → 135
 		}
 
 		grip_RotTo(tgt);

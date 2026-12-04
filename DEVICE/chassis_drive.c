@@ -15,6 +15,9 @@ __IO ChassisMotor_t chassisMotor[CHASSIS_MOTOR_NUM];	//四台电机的反馈槽�
 //四轮闭环在驱动器内部完成，MCU 只做底盘级姿态修正：yaw 误差叠加到 w
 //⚠ 调度器启动前不调用 PID_Calculate()，避免 xTaskGetTickCount() 未就绪
 static PID_TypeDef s_yawPid;			//航向姿态环 PID 实例
+static float   s_strafeInt;				//横移自适应偏置(°/s)，只在纯横移段有效
+static uint8_t s_strafeWas;				//上一拍是否在纯横移：用于进段清零
+static uint16_t s_slipHold;				//打滑退让剩余拍数：>0 时横移分量减半
 
 /* 轮子方向符号表：索引同轮序，-1 = 该轮装反（下发与反馈同时取反） */
 static const float s_wheelSign[CHASSIS_MOTOR_NUM] = {
@@ -31,12 +34,18 @@ static uint8_t s_brakeTxIdx;	//停机逐轮放行下标
 #define YAW_PID_KI			(0.0f)		//姿态环积分增益（当前未启用）
 #define YAW_PID_KD			(2000.0f)	//姿态环微分增益：按测量值微分，约合 1.0×(°/s) 速率阻尼，吃掉到位段的回摆
 #define YAW_PID_OUT_MAX		(2400.0f)	//角速度上限(0.1度/s 单位) = 240°/s ≈ 224 RPM，也是制动曲线的封顶
-#define YAW_BRAKE_DEG_S2	(150.0f)	//转向制动曲线角减速度(度/s²)：按实车可达角速度整定（实测命令 235°/s 只转出 130°/s，麦轮原地转打滑约 45%）
-#define YAW_FINE_DEG		(8.0f)		//末段蠕行区(度)：进入后把允许角速度压到 YAW_FINE_DEG_S
-#define YAW_FINE_DEG_S		(20.0f)		//末段蠕行允许角速度(度/s)：降到位速度，轮子才来得及在窗口内停住
-#define YAW_STRAFE_FIX_MAX	(200.0f)	//纯横移时的航向修正上限(0.1度/s)=20°/s（折算约 73 mm/s，占 250 横移的 29%）：再大就会把一组轮压停
-#define YAW_STRAFE_FF_GAIN	(0.050f)	//横移前馈增益((°/s)/(mm/s))：右移 +vx 时给负 w，抵掉辊子滑移的偏航力矩（实测约 12.5°/s @250）
+#define YAW_BRAKE_DEG_S2	(110.0f)	//转向制动曲线角减速度(度/s²)：按实车可达角速度整定（实测命令 235°/s 只转出 130°/s，麦轮原地转打滑约 45%）
+#define YAW_FINE_DEG		(20.0f)		//末段蠕行区(度)：须覆盖实测超调量(约 13~15°)，否则该段仍按开方曲线冲过去
+#define YAW_FINE_DEG_S		(15.0f)		//末段蠕行允许角速度(度/s)：降到位速度，轮子才来得及在窗口内停住
+#define YAW_STRAFE_FIX_MAX	(260.0f)	//纯横移时的航向修正上限(0.1度/s)=26°/s：前馈符号修正后此值可放宽（此前 28°/s 甩飞是错符号下的正反馈，不是上限本身）
+#define YAW_STRAFE_FF_GAIN	(-0.058f)	//横移前馈增益((°/s)/(mm/s))：取负 = 右移给正 w(逆时针)。实测扰动是顺时针，正增益会把车越推越歪；250 时前馈 +14.5°/s
+#define YAW_STRAFE_KI		(0.0f)		//横移自适应积分增益(1/s²)：0 = 关（当前，前馈已配平；KI=2 时一个横移内会拱起再回摆）；要自适应换地面再给 0.3~0.5
+#define YAW_STRAFE_INT_MAX	(15.0f)		//横移自适应积分上限(°/s)：与前馈同量级，防止跑飞
 #define YAW_STRAFE_FIX_ENABLE	(1)		//1 = 横移期间也纠航向（受 YAW_STRAFE_FIX_MAX 限幅，航向有界）；0 = 屏蔽（无反馈，偏差会无限累积，只作短测）
+#define YAW_SLIP_RATE_DEG	(15.0f)		//横移打滑判定：实测角速度超过此值(°/s)即认为在滑（回退到 ±5° 那版）
+#define YAW_SLIP_HOLD_MS	(200u)		//打滑退让保持时间(ms)
+#define YAW_SLIP_GAIN		(0.5f)		//退让期间横移分量的缩放
+#define YAW_STRAFE_FB_SCALE	(0.8f)		//横移期间反馈部分的缩放（回退到 ±5° 那版）
 
 /*---- 内部换算 ----*/
 
@@ -389,10 +398,39 @@ static void chassis_UpdateOdom(void)
 	float x2;
 	uint8_t i;
 
-	//各轮本周期位移(mm) = 线速度(mm/s) × 周期(s)
-	for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
+	/* 各轮本周期位移(mm) = 线速度(mm/s) × 周期(s)。
+	 * 先做打滑剔除：某轮 |转速| 明显高于其余三轮的平均（说明它在空转），
+	 * 就用其余三轮的平均值代替它，别把空转量计进里程。正常前进/转向/横移时
+	 * 四轮 |转速| 基本相同，不会触发 */
 	{
-		d[i] = chassis_RpmToVel(chassisMotor[i].vel) * ((float)CHASSIS_CTRL_PERIOD_MS / 1000.0f);
+		float v[CHASSIS_MOTOR_NUM];
+		float sum = 0.0f;
+
+		for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
+		{
+			float m = (float)chassisMotor[i].vel;
+
+			v[i] = m;
+			if (m < 0.0f) { m = -m; }
+			sum += m;
+		}
+
+		for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
+		{
+			float m   = (v[i] < 0.0f) ? -v[i] : v[i];
+			float ref = (sum - m) / 3.0f;	//其余三轮的平均绝对值
+
+			if ((ref > CHASSIS_ODOM_SLIP_MIN_RPM) &&
+				(m > (ref * CHASSIS_ODOM_SLIP_RATIO)))
+			{
+				v[i] = (v[i] < 0.0f) ? -ref : ref;	//按其余三轮折算，保留方向
+			}
+		}
+
+		for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
+		{
+			d[i] = chassis_RpmToVel((int16_t)v[i]) * ((float)CHASSIS_CTRL_PERIOD_MS / 1000.0f);
+		}
 	}
 
 	/* 车体坐标系位移（简化正解）：
@@ -596,8 +634,8 @@ void chassis_DriveStep(void)
 	 *    必然冲过目标再往回拉 —— 上板表现就是到位后刹不住、来回摆头。
 	 *    注意只限"朝目标冲"的方向：反向制动若也限成这么小，回摆的能量就
 	 *    压不住，要来回好几下才收得住（实测就是这样）。
-	 *    末段再叠一条蠕行上限：到位前 8° 只给 20°/s，否则轮子还没减速到零
-	 *    就已经到目标，必然冲过去（实测：到位瞬间轮子仍在转）。 */
+	 *    末段再叠一条蠕行上限：到位前 YAW_FINE_DEG 只给 YAW_FINE_DEG_S，否则轮子还没
+	 *    减速到零就已经到目标，必然冲过去（实测：到位瞬间轮子仍在转）。 */
 	{
 		float eDeg = chassis.yawTarget - chassisDrive.odomYawCont;
 		float eAbs = (eDeg < 0.0f) ? -eDeg : eDeg;
@@ -621,27 +659,88 @@ void chassis_DriveStep(void)
 
 	/* 5. 纯横移（vx≠0、vy=0）时的航向修正：逆解里姿态和横移是**代数相加**的，
 	 *    纠偏份额太大就会把一组轮压停（分组发力/甩头甩尾），所以必须限幅；
-	 *    但也不能像开关=0 那样彻底断开 —— 没有反馈时偏差会无限累积（实测能转出 90°）。 */
-	if ((chassis.vx != 0) && (chassis.vy == 0))
+	 *    但也不能像开关=0 那样彻底断开 —— 没有反馈时偏差会无限累积（实测能转出 90°）。
+	 *    结构 = 前馈（标称扰动）+ 慢积分（补地面差异）+ 反馈残差，最后统一限幅。 */
 	{
-#if YAW_STRAFE_FIX_ENABLE
-		/* 前馈：横移本身带一个与 vx 成正比的偏航力矩（辊子横向滑移），
-		 * 先用固定增益抵掉大头，反馈只修残差 —— 否则反馈要独自扛下全部扰动，
-		 * 输出就会去抢横移的份额，表现为分组发力或航向来回摆。 */
-		yawFix += -(YAW_STRAFE_FF_GAIN * (float)chassis.vx) * 10.0f;
+		uint8_t strafing = ((chassis.vx != 0) && (chassis.vy == 0)) ? 1u : 0u;
 
-		if (yawFix >  YAW_STRAFE_FIX_MAX) { yawFix =  YAW_STRAFE_FIX_MAX; }
-		if (yawFix < -YAW_STRAFE_FIX_MAX) { yawFix = -YAW_STRAFE_FIX_MAX; }
+		if ((strafing == 0u) || (s_strafeWas == 0u))
+		{
+			s_strafeInt = 0.0f;		//进段 / 出段清零：自适应量不跨段继承
+		}
+
+#if YAW_STRAFE_FIX_ENABLE
+		if (strafing != 0u)
+		{
+			float eDeg = chassis.yawTarget - chassisDrive.odomYawCont;	//航向误差(度)
+
+			/* 反馈减半：小误差时 KP 给的修正太猛，轮子为了纠一点点偏差把输出顶上去，
+			 * 反而打滑、把车身摆大。前馈/积分不参与这个缩放 */
+			yawFix *= YAW_STRAFE_FB_SCALE;
+
+			//前馈：抵掉与地面无关的标称扰动
+			yawFix += -(YAW_STRAFE_FF_GAIN * (float)chassis.vx) * 10.0f;
+
+			//慢积分：补前馈与实地之间的差，换地面不用重标
+			s_strafeInt += YAW_STRAFE_KI * eDeg * ((float)CHASSIS_CTRL_PERIOD_MS / 1000.0f);
+			if (s_strafeInt >  YAW_STRAFE_INT_MAX) { s_strafeInt =  YAW_STRAFE_INT_MAX; }
+			if (s_strafeInt < -YAW_STRAFE_INT_MAX) { s_strafeInt = -YAW_STRAFE_INT_MAX; }
+			yawFix += s_strafeInt * 10.0f;
+
+			if (yawFix >  YAW_STRAFE_FIX_MAX) { yawFix =  YAW_STRAFE_FIX_MAX; }
+			if (yawFix < -YAW_STRAFE_FIX_MAX) { yawFix = -YAW_STRAFE_FIX_MAX; }
+		}
 #else
-		yawFix = 0.0f;
+		if (strafing != 0u)
+		{
+			yawFix = 0.0f;
+		}
 #endif
+
+		s_strafeWas = strafing;
 	}
 
 	wCmd = (int16_t)((float)chassis.w + yawFix);
 	chassisDrive.yawFix = yawFix;	//诊断：OLED 显示姿态环输出
 
-	//6. 麦轮逆解 + 下发
-	chassis_InverseKinematics(chassis.vx, chassis.vy, wCmd);
+	/* 6. 打滑退让（只在纯横移）：实测角速度突然超过阈值 → 判滑，横移分量临时减半，
+	 *    保持一段时间再恢复；抓地没回来之前不再继续顶侧向力，避免甩出 ±20°。
+	 *    只减横移分量，不减姿态修正 —— 滑的时候航向环要继续把车拉回来 */
+	{
+		int16_t vxOut = chassis.vx;
+
+		if ((chassis.vx != 0) && (chassis.vy == 0))
+		{
+			float gyr[3];
+			float rate;
+
+			imu_filter_GetGyrRaw(gyr);
+			rate = IMU_YAW_SIGN * gyr[2] * 57.29578f;	//rad/s → 度/s
+
+			if (rate < 0.0f) { rate = -rate; }
+
+			if (rate > YAW_SLIP_RATE_DEG)
+			{
+				s_slipHold = (uint16_t)(YAW_SLIP_HOLD_MS / CHASSIS_CTRL_PERIOD_MS);
+			}
+			else if (s_slipHold > 0u)
+			{
+				s_slipHold--;
+			}
+
+			if (s_slipHold > 0u)
+			{
+				vxOut = (int16_t)((float)vxOut * YAW_SLIP_GAIN);
+			}
+		}
+		else
+		{
+			s_slipHold = 0u;
+		}
+
+		//7. 麦轮逆解 + 下发
+		chassis_InverseKinematics(vxOut, chassis.vy, wCmd);
+	}
 	chassis_SendWheelVel();
 }
 

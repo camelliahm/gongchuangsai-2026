@@ -32,6 +32,8 @@
 #define CHASSIS_DRIVE_ACC_DEFAULT	(200u)	//速度模式加速度(0-255)：0=无加减速曲线直接切速(刹不住)，非0越大越陡；加减速共用该档
 #define CHASSIS_SOFTSTART_MS		(100u)	//启动错时窗口(ms)：进入 RUNNING 后先逐轮放行，避免四轮同时起步拉垮电源
 #define CHASSIS_DRIVE_VEL_MAX_RPM	(500u)	//单轮速度上限(RPM)，防止指令打爆电机
+#define CHASSIS_ODOM_SLIP_RATIO		(1.15f)	//里程计打滑剔除：某轮|转速|超过其余三轮平均的此倍数即按平均值折算（1.30 判得太晚，收到 1.15）
+#define CHASSIS_ODOM_SLIP_MIN_RPM	(5.0f)	//打滑剔除去重门限(RPM)：其余三轮平均低于此值不判滑，避免静止噪声
 
 /*---- IMU yaw 参数 ----*/
 //航向由陀螺仪角速度积分得到，不掺轮速差：轮速差是姿态环的输出

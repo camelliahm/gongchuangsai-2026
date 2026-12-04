@@ -26,7 +26,7 @@ void nav_SkipSeg(void)
 	chassis.vy = 0;
 	chassis.w  = 0;
 
-	//机构可能停在半路：中止序列并拉回安全位（旋转轴 90° + 夹子张开）
+	//机构可能停在半路：中止序列并拉回安全位（旋转轴 135° + 夹子张开）
 	grip_Abort();
 	grip_Safe();
 
@@ -312,6 +312,14 @@ void nav_SegStart(void)
 	{
 		offset = (float)seg->value / 10.0f;		//0.1 度 → 度
 	}
+	else if (seg->type == NAV_SEG_TURN_ABS)
+	{
+		/* 绝对航向：目标 = 导航起始航向 + 段值，再取离当前航向最近的等价角。
+		 * 与相对转向的区别：相对转向的误差会逐段累积，绝对转向每次都以同一起点对齐 */
+		float desired = s_nav.yaw0 + (float)seg->value / 10.0f;
+
+		offset = nav_WrapDeg(desired - chassisDrive.odomYawCont);
+	}
 
 	s_nav.startX   = chassisDrive.odomX;
 	s_nav.startY   = chassisDrive.odomY;
@@ -435,6 +443,7 @@ uint8_t nav_SegStep(void)
 				>= pdMS_TO_TICKS((uint32_t)seg->value)) ? 1u : 0u;
 
 	case NAV_SEG_TURN:
+	case NAV_SEG_TURN_ABS:
 		chassis.vx = 0;
 		chassis.vy = 0;
 		chassis.w  = 0;

@@ -100,9 +100,9 @@ static const NavSeg_t s_defaultMap[] = {	//地图
 static const NavSeg_t s_testChassisMap[] = {	//底盘动作表
 	{ NAV_SEG_FORWARD, 1200, 300, NAV_SEG_TIMEOUT_MS },				//前进 1200 mm（两块 600 瓷砖，便于量）
 	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
-	{ NAV_SEG_TURN,    NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地左转 90°
-	{ NAV_SEG_STRAFE,  1200, 250, NAV_SEG_TIMEOUT_MS },				//右移 1200 mm（250 mm/s：太慢反而黏滑、姿态更偏）
-	{ NAV_SEG_TURN,    -NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地右转回正
+	{ NAV_SEG_TURN,    NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地左转 90°（相对）
+	{ NAV_SEG_STRAFE,  1200, 200, NAV_SEG_TIMEOUT_MS },				//右移 1200 mm（200 mm/s：降低打滑概率）
+	{ NAV_SEG_TURN_ABS, 0,   0, NAV_TURN_TIMEOUT_MS },				//回到导航起始航向（绝对 0°，残差不累积）
 	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
 	{ NAV_SEG_END,     0,    0,   0 },								//终点
 };

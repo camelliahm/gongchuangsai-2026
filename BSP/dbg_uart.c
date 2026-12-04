@@ -19,11 +19,11 @@
  *         #Y<dir> READY 态跑纯自转 TURN 表 90°（1 逆 / 0 顺，不进 RUNNING）
  *         #J<dir> READY 态直接发四轮速度帧自转 90°（1 逆 / 0 顺，不碰 nav）
  *         #P 立即发一帧 / #Q 停周期上报（#Q1 开，上电默认停） / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率
- *         #V0 文本帧 / #V3 四轮转速（默认）/ #V5 航向环 / #V6 四轮+航向环（8 通道），只改显示
+ *         #V0 文本帧 / #V1 匿名协议（0xF1/0xF2/0xF3）/ #V3 四轮转速（默认）/ #V5 航向环 / #V6 四轮+航向环，只改显示
  *         JustFloat 模式下不回文本 ACK，命令仍可发 */
 
 /*---- 参数 ----------------------------------------*/
-#define DBG_BAUD			(115200u)				//波特率
+#define DBG_BAUD			(500000u)				//波特率
 #define DBG_RING_SIZE		(128u)					//RX 环形缓冲字节数（2 的幂）
 #define DBG_RING_MASK		(DBG_RING_SIZE - 1u)	//环形缓冲下标掩码
 #define DBG_LINE_MAX		(80u)					//单条命令的最大字符数
@@ -43,7 +43,8 @@
 #define DBG_ANO_DADDR		(0xFEu)		//上位机 ID
 #define DBG_ANO_ID_PATH		(0xF1u)		//灵活格式帧 1：S16 X / S16 Y（mm），画 XY 路径
 #define DBG_ANO_ID_STAT		(0xF2u)		//灵活格式帧 2：S16 YAW / STATE / SEG / TYPE / BLOCKED / OBST
-#define DBG_ANO_BUF			(32u)		//单帧最大长度：6 字节头 + DATA + 2 字节校验
+#define DBG_ANO_ID_MIX		(0xF3u)		//灵活格式帧 3：S16 四轮转速 / 航向(°) / 目标(°) / yawFix(0.1°/s) / 角速度(0.1°/s)
+#define DBG_ANO_BUF			(48u)		//单帧最大长度：8 字节头 + DATA + 2 字节校验（0xF3 是 8 个 float = 32 字节）
 
 /*---- 状态 ----------------------------------------*/
 static volatile uint8_t  s_ring[DBG_RING_SIZE];	//RX 环形缓冲（中断写、任务读）
@@ -55,7 +56,7 @@ static uint32_t s_rxTick;						//最近一次收到字节的 tick
 static uint16_t s_seq;							//遥测帧序号
 static uint32_t s_txTick;						//上一帧遥测的 tick
 static uint32_t s_periodMs = DBG_PERIOD_DEF_MS;	//遥测周期(ms)，由 #R 改写
-static uint8_t  s_mode = 3u;						//0 = VOFA 文本帧 1 = 匿名 V8 帧 2 = 欧拉 JustFloat 3 = 四轮转速 5 = 航向环 6 = 四轮+航向环（上电默认 3）
+static uint8_t  s_mode = 1u;						//1 = 匿名 V8 帧（上电默认，含 0xF3 四轮+航向）/ 0 = 文本 / 3 = 四轮 / 5 = 航向环 / 6 = 四轮+航向环
 static uint8_t  s_quiet;							//1 = 停周期上报（上电默认发；#Q 停 / #Q1 开，#P 仍可手动发一帧）
 static uint8_t  s_spinState;						//0 = 无自转 / 1 = 逆时针 / 2 = 顺时针；#J 直接发帧用，不进 nav
 static uint8_t  s_spinTxStep;						//#J 起动的轮询游标：0 = 空闲，1~12 = 逐拍发帧中
@@ -289,6 +290,8 @@ static uint8_t dbg_PutS16(uint8_t *buf, uint8_t pos, int16_t v)
 	return pos;
 }
 
+static void dbg_PutFloat(uint8_t *buf, uint8_t *pos, float v);	//前置声明：0xF3 帧要用
+
 /**
  * @brief  按匿名 V8 帧格式发一帧
  * @param  id 功能码  data 数据区  len 数据区长度
@@ -342,7 +345,7 @@ static void dbg_AnoSend(uint8_t id, const uint8_t *data, uint16_t len)
  */
 static void dbg_SendAno(void)
 {
-	uint8_t d[16];
+	uint8_t d[32];		//0xF3 是 8 个 float
 	uint8_t n;
 	int16_t x;
 	int16_t y;
@@ -364,6 +367,27 @@ static void dbg_SendAno(void)
 	n = dbg_PutS16(d, n, (int16_t)nav_GetBlocked());
 	n = dbg_PutS16(d, n, (int16_t)nav_GetObstNum());
 	dbg_AnoSend(DBG_ANO_ID_STAT, d, n);
+
+	/* 0xF3 灵活帧 3：8 个 float —— 四轮实测转速(RPM) / 航向(°) / 目标航向(°)
+	 * / yawFix(°/s) / 实测角速度(°/s)
+	 * 匿名上位机把 8 个数据项都配成 Float（共 32 字节）即可与 0xF3 对上 */
+	{
+		float gyr[3];
+		uint8_t k;
+
+		imu_filter_GetGyrRaw(gyr);
+
+		n = 0u;
+		for (k = 0u; k < (uint8_t)CHASSIS_MOTOR_NUM; k++)
+		{
+			dbg_PutFloat(d, &n, (float)chassisMotor[k].vel);
+		}
+		dbg_PutFloat(d, &n, chassisDrive.odomYawCont);
+		dbg_PutFloat(d, &n, chassis.yawTarget);
+		dbg_PutFloat(d, &n, chassisDrive.yawFix / 10.0f);
+		dbg_PutFloat(d, &n, IMU_YAW_SIGN * gyr[2] * 57.29578f);
+		dbg_AnoSend(DBG_ANO_ID_MIX, d, n);
+	}
 }
 
 /**
@@ -656,7 +680,7 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 	 */
 	case 'V':
 		if ((len == 3u) &&
-			((line[2] == '0') || (line[2] == '3') ||
+			((line[2] == '0') || (line[2] == '1') || (line[2] == '3') ||
 			 (line[2] == '5') || (line[2] == '6')))
 		{
 			s_mode = (uint8_t)(line[2] - '0');
@@ -847,7 +871,7 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 	}
 
 	//JustFloat 模式不回文本 ACK：否则 $ACK 会混进二进制帧把波形打乱
-	if ((s_mode != 3u) && (s_mode != 5u) && (s_mode != 6u))
+	if ((s_mode != 1u) && (s_mode != 3u) && (s_mode != 5u) && (s_mode != 6u))
 	{
 		dbg_Ack(cmd, ok);
 	}

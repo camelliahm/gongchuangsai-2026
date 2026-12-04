@@ -12,9 +12,9 @@
 #define GRIP_ROT_CH			(0u)		//旋转轴舵机通道（TIM3 CH1 = PC6）
 #define GRIP_JAW_CH			(1u)		//夹子舵机通道（TIM3 CH2 = PC7）
 
-#define GRIP_ROT_PICK_DEG	(0.0f)		//旋转轴取料位(°)：朝原料区
-#define GRIP_ROT_PLACE_DEG	(180.0f)	//旋转轴落盘位(°)：朝车上物料盘
-#define GRIP_ROT_SAFE_DEG	(90.0f)		//旋转轴安全位(°)：两工位中间，急停 / 上电姿态
+#define GRIP_ROT_PICK_DEG	(45.0f)		//旋转轴取料位(°)：朝原料区，距下限留 45°
+#define GRIP_ROT_PLACE_DEG	(225.0f)	//旋转轴落盘位(°)：朝车上物料盘，距上限留 45°
+#define GRIP_ROT_SAFE_DEG	(135.0f)	//旋转轴安全位(°)：270° 中点，两工位中间，急停 / 上电姿态
 
 #define GRIP_ROT_SLEW_DEG	(1.0f)		//旋转轴单周期最大角度增量(°)：限速使动作柔和；180° 约 0.9 s  ⚠ 待实测
 #define GRIP_ROT_TOL_DEG	(2.0f)		//旋转轴到位判据(°)
@@ -125,7 +125,7 @@ void grip_Init(void);
 //周期任务：旋转轴 / 物料盘斜坡 + 装载 / 卸载序列推进（在 aux_Step() 中调用）
 void grip_Step(void);
 
-/* 安全姿态：旋转轴回 90° + 夹子张开 + 中止序列；IDLE / FAULT / ESTOP 由 contract_OnEnter() 调用；
+/* 安全姿态：旋转轴回 135° + 夹子张开 + 中止序列；IDLE / FAULT / ESTOP 由 contract_OnEnter() 调用；
  * 物料盘不在安全姿态内 —— 盘上可能已有物料，急停时转动会把它甩出去，故保持当前角不动 */
 void grip_Safe(void);
 

@@ -23,6 +23,7 @@ typedef enum {
 	NAV_SEG_STACKED,	//单次码垛卸载：动作同 NAV_SEG_UNLOAD，放置高度抬一个料高，value = 槽位(1~3)
 	NAV_SEG_RING_BASE,	//回入口基准位：沿机头方向退回 NAV_MAP_RING_DOCK_NUM 号位，value 忽略
 	NAV_SEG_HOP,		//去某节点：value = NAV_HOP(节点号, 到达方向)，怎么走由 nav_PathFind() 运行时算
+	NAV_SEG_TURN_ABS,	//绝对航向转向：value = 相对导航起始航向的绝对角(0.1 度)，取最近的等价角
 } NavSegType_t;
 
 /*---- 路径跳转段（NAV_SEG_HOP）----*/

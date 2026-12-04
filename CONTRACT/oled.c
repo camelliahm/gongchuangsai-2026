@@ -422,9 +422,9 @@ void oled_ShowManual(void)
 		uint8_t cur = oled_NearestDeg(grip.rotNow, rotDeg, 3u);	//当前最接近哪一档
 
 		oled_ShowString(1u, 1u, "ROT");
-		oled_ShowString(2u, 1u, (cur == 0u) ? "* 0 pick" : "  0 pick");
-		oled_ShowString(3u, 1u, (cur == 1u) ? "* 90 safe" : "  90 safe");
-		oled_ShowString(4u, 1u, (cur == 2u) ? "* 180 place" : "  180 place");
+		oled_ShowString(2u, 1u, (cur == 0u) ? "* 45 pick" : "  45 pick");
+		oled_ShowString(3u, 1u, (cur == 1u) ? "* 135 safe" : "  135 safe");
+		oled_ShowString(4u, 1u, (cur == 2u) ? "* 225 place" : "  225 place");
 		break;
 	}
 
