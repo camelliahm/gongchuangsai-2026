@@ -53,6 +53,9 @@ void can_TxUnlock(void);
 //因发送邮箱满而丢弃的帧数（诊断）
 extern __IO uint16_t can_TxDropCount;	//发送丢弃计数（诊断）
 
+//CAN 接收队列剩余空位（诊断：0 表示已满、正在丢反馈帧；未创建时返回 0）
+uint16_t can_GetRxQueueFree(void);
+
 //无节点应答 / 总线出错而发送失败的帧数（诊断）
 extern __IO uint16_t can_TxAckFailCount;	//发送失败计数（诊断）
 

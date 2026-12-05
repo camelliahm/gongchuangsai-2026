@@ -15,9 +15,16 @@ __IO ChassisMotor_t chassisMotor[CHASSIS_MOTOR_NUM];	//四台电机的反馈槽�
 //四轮闭环在驱动器内部完成，MCU 只做底盘级姿态修正：yaw 误差叠加到 w
 //⚠ 调度器启动前不调用 PID_Calculate()，避免 xTaskGetTickCount() 未就绪
 static PID_TypeDef s_yawPid;			//航向姿态环 PID 实例
-static float   s_strafeInt;				//横移自适应偏置(°/s)，只在纯横移段有效
-static uint8_t s_strafeWas;				//上一拍是否在纯横移：用于进段清零
 static uint16_t s_slipHold;				//打滑退让剩余拍数：>0 时横移分量减半
+static float    s_z1p;					//MMAC 模型+（b=+1）状态1：估计角速度(°/s)
+static float    s_z2p;					//MMAC 模型+ 状态2：估计扰动(°/s)
+static float    s_z1m;					//MMAC 模型−（b=−1）状态1：估计角速度(°/s)
+static float    s_z2m;					//MMAC 模型− 状态2：估计扰动(°/s)
+static float    s_Ep;					//模型+ 的预测误差低通(°/s)
+static float    s_Em;					//模型− 的预测误差低通(°/s)
+static uint8_t  s_mmacSel;				//当前选中的模型：1 = +，0 = −
+static uint16_t s_mmacWinCnt;			//负模型连续占优的拍数：够久才真正切换
+static float    s_esoU;					//上一拍实际下发角速度(°/s)：两个 ESO 共用的模型输入
 
 /* 轮子方向符号表：索引同轮序，-1 = 该轮装反（下发与反馈同时取反） */
 static const float s_wheelSign[CHASSIS_MOTOR_NUM] = {
@@ -37,15 +44,23 @@ static uint8_t s_brakeTxIdx;	//停机逐轮放行下标
 #define YAW_BRAKE_DEG_S2	(110.0f)	//转向制动曲线角减速度(度/s²)：按实车可达角速度整定（实测命令 235°/s 只转出 130°/s，麦轮原地转打滑约 45%）
 #define YAW_FINE_DEG		(20.0f)		//末段蠕行区(度)：须覆盖实测超调量(约 13~15°)，否则该段仍按开方曲线冲过去
 #define YAW_FINE_DEG_S		(15.0f)		//末段蠕行允许角速度(度/s)：降到位速度，轮子才来得及在窗口内停住
-#define YAW_STRAFE_FIX_MAX	(260.0f)	//纯横移时的航向修正上限(0.1度/s)=26°/s：前馈符号修正后此值可放宽（此前 28°/s 甩飞是错符号下的正反馈，不是上限本身）
-#define YAW_STRAFE_FF_GAIN	(-0.058f)	//横移前馈增益((°/s)/(mm/s))：取负 = 右移给正 w(逆时针)。实测扰动是顺时针，正增益会把车越推越歪；250 时前馈 +14.5°/s
-#define YAW_STRAFE_KI		(0.0f)		//横移自适应积分增益(1/s²)：0 = 关（当前，前馈已配平；KI=2 时一个横移内会拱起再回摆）；要自适应换地面再给 0.3~0.5
-#define YAW_STRAFE_INT_MAX	(15.0f)		//横移自适应积分上限(°/s)：与前馈同量级，防止跑飞
-#define YAW_STRAFE_FIX_ENABLE	(1)		//1 = 横移期间也纠航向（受 YAW_STRAFE_FIX_MAX 限幅，航向有界）；0 = 屏蔽（无反馈，偏差会无限累积，只作短测）
-#define YAW_SLIP_RATE_DEG	(15.0f)		//横移打滑判定：实测角速度超过此值(°/s)即认为在滑（回退到 ±5° 那版）
+#define YAW_STRAFE_FIX_MAX	(400.0f)	//纯横移时的航向修正上限(0.1度/s)=40°/s：26 时压不住扰动（实测 YAW 仍爬到 115），放宽到 40
+#define YAW_STRAFE_FIX_ENABLE	(1)		//1 = 横移期间也纠航向（受 YAW_STRAFE_FIX_MAX 限幅，航向有界）；0 = 屏蔽（无反馈，偏差会累积，只作短测）
+#define YAW_SLIP_ENABLE		(0)			//1 = 横移判滑退让（减 vx）；0 = 关闭，先排除退让对轮速配对的干扰
+#define YAW_SLIP_RATE_DEG	(15.0f)		//横移打滑判定：实测角速度超过此值(°/s)即认为在滑
 #define YAW_SLIP_HOLD_MS	(200u)		//打滑退让保持时间(ms)
 #define YAW_SLIP_GAIN		(0.5f)		//退让期间横移分量的缩放
-#define YAW_STRAFE_FB_SCALE	(0.8f)		//横移期间反馈部分的缩放（回退到 ±5° 那版）
+#define YAW_STRAFE_SLOW_DEG	(4.0f)		//横移退让起点(°)：航向误差超过它开始降横移速度
+#define YAW_STRAFE_STOP_DEG	(20.0f)		//横移退让终点(°)：误差到这里降到最小横移比例
+#define YAW_STRAFE_SLOW_MIN	(0.35f)		//横移退让下限：再多也只是这个比例，不至于完全停住
+#define YAW_STRAFE_FB_SCALE	(0.8f)		//横移期间反馈部分的缩放：小误差时修正太猛会打滑
+#define YAW_MMAC_WO			(6.0f)		//MMAC 两个 ESO 的带宽(rad/s)：L1=2ωo、L2=ωo²
+#define YAW_MMAC_TAU_S		(0.1f)		//车体角速度对差速的一阶惯性时间(s)
+#define YAW_MMAC_MAX		(20.0f)		//扰动估计上限(°/s)
+#define YAW_MMAC_BETA		(5.0f)		//模型优度指标低通带宽(rad/s)：|预测误差| 的低通
+#define YAW_MMAC_HYST		(0.5f)		//模型切换滞回(°/s)：优度差超过此值才换，防抖
+#define YAW_MMAC_POOR		(2.0f)		//正模型"明显对不上"的门槛(°/s)：低于它不允许切到负模型
+#define YAW_MMAC_DWELL		(40u)		//负模型须连续占优的拍数(40×5ms=200ms)才真正切换
 
 /*---- 内部换算 ----*/
 
@@ -658,57 +673,102 @@ void chassis_DriveStep(void)
 	}
 
 	/* 5. 纯横移（vx≠0、vy=0）时的航向修正：逆解里姿态和横移是**代数相加**的，
-	 *    纠偏份额太大就会把一组轮压停（分组发力/甩头甩尾），所以必须限幅；
-	 *    但也不能像开关=0 那样彻底断开 —— 没有反馈时偏差会无限累积（实测能转出 90°）。
-	 *    结构 = 前馈（标称扰动）+ 慢积分（补地面差异）+ 反馈残差，最后统一限幅。 */
+	 *    纠偏份额太大会把一组轮压停（分组发力/甩头甩尾），所以必须限幅。
+	 *    用扩张状态观测器(ESO)估扰动并抵消；**b 的符号由积分在线判**：
+	 *    只积"指令变化 Δu × 响应变化 Δw"，同号 → b=+1，异号 → b=−1（带滞回防抖）。 */
+	if ((chassis.vx != 0) && (chassis.vy == 0))
 	{
-		uint8_t strafing = ((chassis.vx != 0) && (chassis.vy == 0)) ? 1u : 0u;
-
-		if ((strafing == 0u) || (s_strafeWas == 0u))
-		{
-			s_strafeInt = 0.0f;		//进段 / 出段清零：自适应量不跨段继承
-		}
-
 #if YAW_STRAFE_FIX_ENABLE
-		if (strafing != 0u)
+		float gyr[3];
+		float wMeas;
+		float e;
+		float dt;
+		float u0;
+
+		/* 反馈打折：小误差时 KP 给的修正太猛，轮子为了纠一点点偏差把输出顶上去，
+		 * 反而打滑、把车身摆大 */
+		yawFix *= YAW_STRAFE_FB_SCALE;
+		u0 = yawFix;	//PID 输出（MMAC 的两种补偿都基于它）
+
+		imu_filter_GetGyrRaw(gyr);
+		wMeas = IMU_YAW_SIGN * gyr[2] * 57.29578f;	//实测角速度(°/s)
+		dt    = (float)CHASSIS_CTRL_PERIOD_MS / 1000.0f;
+
+		/* 两个模型并行预测同一实测角速度：
+		 *   模型+：τ·ẇ + w = +u + f
+		 *   模型−：τ·ẇ + w = −u + f
+		 * 各自估 f，计 |预测误差| 的低通作为优度，误差小者胜 */
+		e = wMeas - s_z1p;
+		s_z1p += (((s_esoU + s_z2p - s_z1p) / YAW_MMAC_TAU_S) + (2.0f * YAW_MMAC_WO) * e) * dt;
+		s_z2p += (YAW_MMAC_WO * YAW_MMAC_WO * e) * dt;
+		if (s_z2p >  YAW_MMAC_MAX) { s_z2p =  YAW_MMAC_MAX; }
+		if (s_z2p < -YAW_MMAC_MAX) { s_z2p = -YAW_MMAC_MAX; }
+		s_Ep += ((e < 0.0f) ? -e : e) * (YAW_MMAC_BETA * dt) - s_Ep * (YAW_MMAC_BETA * dt);
+
+		e = wMeas - s_z1m;
+		s_z1m += (((-s_esoU + s_z2m - s_z1m) / YAW_MMAC_TAU_S) + (2.0f * YAW_MMAC_WO) * e) * dt;
+		s_z2m += (YAW_MMAC_WO * YAW_MMAC_WO * e) * dt;
+		if (s_z2m >  YAW_MMAC_MAX) { s_z2m =  YAW_MMAC_MAX; }
+		if (s_z2m < -YAW_MMAC_MAX) { s_z2m = -YAW_MMAC_MAX; }
+		s_Em += ((e < 0.0f) ? -e : e) * (YAW_MMAC_BETA * dt) - s_Em * (YAW_MMAC_BETA * dt);
+
+		/* 选模型：默认永远跑正模型（PID 能工作就说明 b=+1）。
+		 * 只有"正模型明显对不上(Ep > 2°/s)"且"负模型连续 200 ms 更优"才真正切过去，
+		 * 否则任何一点点优度差都被忽略 —— 防止误切到 − 把 PID 一起反号、变成完全不修正 */
+		if (((s_Em + YAW_MMAC_HYST) < s_Ep) && (s_Ep > YAW_MMAC_POOR))
 		{
-			float eDeg = chassis.yawTarget - chassisDrive.odomYawCont;	//航向误差(度)
-
-			/* 反馈减半：小误差时 KP 给的修正太猛，轮子为了纠一点点偏差把输出顶上去，
-			 * 反而打滑、把车身摆大。前馈/积分不参与这个缩放 */
-			yawFix *= YAW_STRAFE_FB_SCALE;
-
-			//前馈：抵掉与地面无关的标称扰动
-			yawFix += -(YAW_STRAFE_FF_GAIN * (float)chassis.vx) * 10.0f;
-
-			//慢积分：补前馈与实地之间的差，换地面不用重标
-			s_strafeInt += YAW_STRAFE_KI * eDeg * ((float)CHASSIS_CTRL_PERIOD_MS / 1000.0f);
-			if (s_strafeInt >  YAW_STRAFE_INT_MAX) { s_strafeInt =  YAW_STRAFE_INT_MAX; }
-			if (s_strafeInt < -YAW_STRAFE_INT_MAX) { s_strafeInt = -YAW_STRAFE_INT_MAX; }
-			yawFix += s_strafeInt * 10.0f;
-
-			if (yawFix >  YAW_STRAFE_FIX_MAX) { yawFix =  YAW_STRAFE_FIX_MAX; }
-			if (yawFix < -YAW_STRAFE_FIX_MAX) { yawFix = -YAW_STRAFE_FIX_MAX; }
+			if (s_mmacWinCnt < (uint16_t)YAW_MMAC_DWELL)
+			{
+				s_mmacWinCnt++;
+			}
 		}
+		else
+		{
+			s_mmacWinCnt = 0u;
+		}
+
+		if (s_mmacWinCnt >= (uint16_t)YAW_MMAC_DWELL)
+		{
+			s_mmacSel = 0u;		//负模型持续占优：切过去
+		}
+		else if ((s_Ep + YAW_MMAC_HYST) < s_Em)
+		{
+			s_mmacSel = 1u;		//正模型明显更优：立即回正
+		}
+
+		/* 实测验证：取反后 YAWFIX 为正、YAW 从 90 爬到 130，越推越偏 —— 说明原方向是对的。
+		 * 横移期间不取反，按 PID 原方向纠偏 */
+		yawFix = u0;
+
+		if (yawFix >  YAW_STRAFE_FIX_MAX) { yawFix =  YAW_STRAFE_FIX_MAX; }
+		if (yawFix < -YAW_STRAFE_FIX_MAX) { yawFix = -YAW_STRAFE_FIX_MAX; }
 #else
-		if (strafing != 0u)
-		{
-			yawFix = 0.0f;
-		}
+		yawFix = 0.0f;
 #endif
-
-		s_strafeWas = strafing;
+	}
+	else
+	{
+		s_z1p     = 0.0f;		//出横移清零：不跨段继承
+		s_z2p     = 0.0f;
+		s_z1m     = 0.0f;
+		s_z2m     = 0.0f;
+		s_Ep      = 0.0f;
+		s_Em      = 0.0f;
+		s_mmacSel = 1u;
+		s_esoU    = 0.0f;
 	}
 
 	wCmd = (int16_t)((float)chassis.w + yawFix);
 	chassisDrive.yawFix = yawFix;	//诊断：OLED 显示姿态环输出
+	s_esoU = (float)wCmd / 10.0f;	//本拍实际下发角速度，下一拍 ESO 模型输入
 
-	/* 6. 打滑退让（只在纯横移）：实测角速度突然超过阈值 → 判滑，横移分量临时减半，
-	 *    保持一段时间再恢复；抓地没回来之前不再继续顶侧向力，避免甩出 ±20°。
-	 *    只减横移分量，不减姿态修正 —— 滑的时候航向环要继续把车拉回来 */
+	/* 6. 横移退让：航向误差越大，横移速度按比例降得越多。
+	 *    扰动与横移速度成正比，横移慢下来扰动自然变小，纠偏才追得上；
+	 *    误差回落后自动恢复，不需要额外状态 */
 	{
 		int16_t vxOut = chassis.vx;
 
+#if YAW_SLIP_ENABLE
 		if ((chassis.vx != 0) && (chassis.vy == 0))
 		{
 			float gyr[3];
@@ -736,6 +796,26 @@ void chassis_DriveStep(void)
 		else
 		{
 			s_slipHold = 0u;
+		}
+#else
+		s_slipHold = 0u;
+#endif
+
+		if ((chassis.vx != 0) && (chassis.vy == 0))
+		{
+			float eDeg = chassis.yawTarget - chassisDrive.odomYawCont;
+			float eAbs = (eDeg < 0.0f) ? -eDeg : eDeg;
+			float k;
+
+			if (eAbs > YAW_STRAFE_SLOW_DEG)
+			{
+				k = 1.0f - (eAbs - YAW_STRAFE_SLOW_DEG)
+						  / (YAW_STRAFE_STOP_DEG - YAW_STRAFE_SLOW_DEG);
+
+				if (k < YAW_STRAFE_SLOW_MIN) { k = YAW_STRAFE_SLOW_MIN; }
+
+				vxOut = (int16_t)((float)vxOut * k);
+			}
 		}
 
 		//7. 麦轮逆解 + 下发

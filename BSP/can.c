@@ -122,6 +122,21 @@ bool can_RecvFrame(CAN_Frame_t *out, uint32_t timeout_ms)
 }
 
 /**
+ * @brief  取接收队列剩余空位
+ * @note   返回 0 说明队列已满、中断侧正在丢帧（反馈会缺）
+ * @author camelliahm
+ */
+uint16_t can_GetRxQueueFree(void)
+{
+	if (s_canRxQueue == NULL)
+	{
+		return 0u;
+	}
+
+	return (uint16_t)uxQueueSpacesAvailable(s_canRxQueue);
+}
+
+/**
  * @brief  发送互斥加锁
  * @param  无
  * @retval 无

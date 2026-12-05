@@ -30,7 +30,7 @@
 #define DBG_TX_MAX			(128u)					//一帧遥测的缓冲长度
 #define DBG_TX_BODY			(DBG_TX_MAX - 4u)		//正文上限：给 '*' + 两位校验 + '\n' 留位
 #define DBG_RX_GAP_MS		(300u)					//半条命令的静默超时(ms)：超过即丢弃
-#define DBG_PERIOD_DEF_MS	(100u)					//默认遥测周期(ms)，即 10 Hz
+#define DBG_PERIOD_DEF_MS	(20u)					//默认遥测周期(ms)，即 50 Hz（上电默认）
 #define DBG_WHEEL_RPM		(150u)					//单轮点动速度(RPM)
 #define DBG_WHEEL_ACC		(20u)					//单轮点动加速度(0-255)
 #define DBG_SPIN_RPM		(30u)					//#J 自转速度(RPM)：慢速便于观察方向
@@ -278,6 +278,19 @@ static void dbg_SendText(void)
 }
 
 /**
+ * @brief  追加小端 U16
+ * @param  buf 目标缓冲  pos 写入位置  v 数值
+ * @retval 追加后的写入位置
+ * @author camelliahm
+ */
+static uint8_t dbg_PutU16(uint8_t *buf, uint8_t pos, uint16_t v)
+{
+	buf[pos++] = (uint8_t)(v & 0xFFu);
+	buf[pos++] = (uint8_t)((v >> 8) & 0xFFu);
+	return pos;
+}
+
+/**
  * @brief  追加小端 S16
  * @param  buf 目标缓冲  pos 写入位置  v 数值
  * @retval 追加后的写入位置
@@ -345,7 +358,7 @@ static void dbg_AnoSend(uint8_t id, const uint8_t *data, uint16_t len)
  */
 static void dbg_SendAno(void)
 {
-	uint8_t d[32];		//0xF3 是 8 个 float
+	uint8_t d[40];		//0xF3 = 8 个 float(32) + 4 个 u16(8)
 	uint8_t n;
 	int16_t x;
 	int16_t y;
@@ -368,14 +381,24 @@ static void dbg_SendAno(void)
 	n = dbg_PutS16(d, n, (int16_t)nav_GetObstNum());
 	dbg_AnoSend(DBG_ANO_ID_STAT, d, n);
 
-	/* 0xF3 灵活帧 3：8 个 float —— 四轮实测转速(RPM) / 航向(°) / 目标航向(°)
-	 * / yawFix(°/s) / 实测角速度(°/s)
-	 * 匿名上位机把 8 个数据项都配成 Float（共 32 字节）即可与 0xF3 对上 */
+	/* 0xF3 灵活帧 3：8 个 float + 4 个 u16
+	 *   float：四轮实测转速(RPM) / 航向(°) / 目标航向(°) / yawFix(°/s) / 实测角速度(°/s)
+	 *   u16  ：online(四轮在线位掩码) / txdrop / ackfail / rxfree(CAN 接收队列剩余)
+	 * 匿名上位机在 0xF3 下配 8 个 Float + 4 个 u16（共 40 字节）即可对上 */
 	{
 		float gyr[3];
 		uint8_t k;
+		uint16_t mask = 0u;
 
 		imu_filter_GetGyrRaw(gyr);
+
+		for (k = 0u; k < (uint8_t)CHASSIS_MOTOR_NUM; k++)
+		{
+			if (chassisMotor[k].online != 0u)
+			{
+				mask |= (uint16_t)(1u << k);
+			}
+		}
 
 		n = 0u;
 		for (k = 0u; k < (uint8_t)CHASSIS_MOTOR_NUM; k++)
@@ -386,6 +409,12 @@ static void dbg_SendAno(void)
 		dbg_PutFloat(d, &n, chassis.yawTarget);
 		dbg_PutFloat(d, &n, chassisDrive.yawFix / 10.0f);
 		dbg_PutFloat(d, &n, IMU_YAW_SIGN * gyr[2] * 57.29578f);
+
+		n = dbg_PutU16(d, n, mask);
+		n = dbg_PutU16(d, n, (uint16_t)can_TxDropCount);
+		n = dbg_PutU16(d, n, (uint16_t)can_TxAckFailCount);
+		n = dbg_PutU16(d, n, can_GetRxQueueFree());
+
 		dbg_AnoSend(DBG_ANO_ID_MIX, d, n);
 	}
 }

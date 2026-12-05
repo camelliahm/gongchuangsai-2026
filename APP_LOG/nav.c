@@ -552,8 +552,15 @@ void nav_Init(void)
 	uint8_t k;
 
 	s_nav.state     = NAV_IDLE;
+#if NAV_TEST_PLAN
+	/* 上电默认装【测试底盘表】（前进 1200 → 停 → 左转 90 → 横移 1200 → 回绝对 0° → 停）；
+	 * 跑正式路线前发 #M9 切回 s_defaultMap */
+	s_nav.map       = s_testChassisMap;
+	s_nav.mapNum    = NAV_TEST_CHASSIS_NUM;
+#else
 	s_nav.map       = s_defaultMap;
 	s_nav.mapNum    = NAV_DEFAULT_NUM;
+#endif
 	s_nav.seg       = 0u;
 	s_nav.segTick   = 0u;
 	s_nav.hold      = 0u;

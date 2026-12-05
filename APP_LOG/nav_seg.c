@@ -4,6 +4,8 @@
 
 //编排层航段实现：平移 / 横移到位判据、对准段、装载段、取放段
 
+#define NAV_STRAFE_CRAB_RATIO	(0.35f)	//横移斜行比例：vy = 比例 × vx（试验用，让辊子多滚少滑）
+
 /**
  * @brief  平移 / 横移段：按"位移在段方向上的投影"判到位并给速度
  * @retval 1 = 已到位；0 = 进行中
@@ -69,7 +71,7 @@ uint8_t nav_MotionStep(void)
 	else
 	{
 		chassis.vx = v;
-		chassis.vy = 0;
+		chassis.vy = (int16_t)((float)v * NAV_STRAFE_CRAB_RATIO);	//斜行：横移同时带一点前后
 	}
 
 	return 0u;
