@@ -13,6 +13,14 @@ static float s_lpf_gyr[3];	//陀螺仪低通后的角速度（pitch/roll 与显�
 static float s_raw_gyr[3];	//最近一帧原始角速度（航向积分用，不经过低通）
 static float s_lpf_acc[3];	//加速度计低通后的加速度
 static float s_euler[3];	//当前姿态（rad）：yaw/pitch/roll
+static float s_accBias[3];	//加速度零偏（上电静止平均，m/s²）
+static float s_biasSum[3];	//零偏累加
+static uint16_t s_biasCnt;	//零偏累加拍数
+static uint8_t s_biasDone;	//1 = 零偏已标定
+static float s_gyrBias[3];	//陀螺零偏（上电静止平均，rad/s）
+static float s_gbSum[3];	//陀螺零偏累加
+static uint16_t s_gbCnt;	//陀螺零偏累加拍数
+static uint8_t s_gbDone;	//1 = 陀螺零偏已标定
 static uint32_t s_lastTick;	//上次更新的 tick，用于算 dt
 static uint8_t s_dtValid;	//1 = tick 基准已建立（首次 Update 后置位）
 
@@ -27,6 +35,14 @@ void imu_filter_Init(void)
 	s_raw_gyr[0] = 0.0f; s_raw_gyr[1] = 0.0f; s_raw_gyr[2] = 0.0f;
 	s_lpf_acc[0] = 0.0f; s_lpf_acc[1] = 0.0f; s_lpf_acc[2] = 0.0f;
 	s_euler[0] = 0.0f; s_euler[1] = 0.0f; s_euler[2] = 0.0f;
+	s_accBias[0] = 0.0f; s_accBias[1] = 0.0f; s_accBias[2] = 0.0f;
+	s_biasSum[0] = 0.0f; s_biasSum[1] = 0.0f; s_biasSum[2] = 0.0f;
+	s_biasCnt = 0u;
+	s_biasDone = 0u;
+	s_gyrBias[0] = 0.0f; s_gyrBias[1] = 0.0f; s_gyrBias[2] = 0.0f;
+	s_gbSum[0] = 0.0f; s_gbSum[1] = 0.0f; s_gbSum[2] = 0.0f;
+	s_gbCnt = 0u;
+	s_gbDone = 0u;
 	s_lastTick = 0u;
 	s_dtValid = 0u;
 }
@@ -74,10 +90,44 @@ void imu_filter_Update(float gyr[3], float acc[3], float euler[3])
 		s_lpf_acc[2] += IMU_LPF_ALPHA_ACC * (acc[2] - s_lpf_acc[2]);
 	}
 
+	/* 上电静止约 1 s（200 拍）分别平均出加速度零偏与陀螺零偏；之后不再更新。
+	 * 陀螺零偏不标定的话 yaw 积分会一直漂（-0.2°/s → 60 s 漂 12°） */
+	if (s_gbDone == 0u)
+	{
+		s_gbSum[0] += gyr[0];
+		s_gbSum[1] += gyr[1];
+		s_gbSum[2] += gyr[2];
+		s_gbCnt++;
+
+		if (s_gbCnt >= 200u)
+		{
+			s_gyrBias[0] = s_gbSum[0] / 200.0f;
+			s_gyrBias[1] = s_gbSum[1] / 200.0f;
+			s_gyrBias[2] = s_gbSum[2] / 200.0f;
+			s_gbDone = 1u;
+		}
+	}
+
+	if ((acc != NULL) && (s_biasDone == 0u))
+	{
+		s_biasSum[0] += acc[0];
+		s_biasSum[1] += acc[1];
+		s_biasSum[2] += acc[2];
+		s_biasCnt++;
+
+		if (s_biasCnt >= 200u)
+		{
+			s_accBias[0] = s_biasSum[0] / 200.0f;
+			s_accBias[1] = s_biasSum[1] / 200.0f;
+			s_accBias[2] = s_biasSum[2] / 200.0f;
+			s_biasDone = 1u;
+		}
+	}
+
 	/*---- 2. 陀螺仪积分（短期姿态）----*/
 	s_euler[0] += s_raw_gyr[2] * dt;	//yaw 绕 z 轴：用原始值，低通会带来约 30ms 滞后（240°/s 时是 7°）
-	s_euler[1] += s_lpf_gyr[0] * dt;	//pitch 绕 x 轴
-	s_euler[2] += s_lpf_gyr[1] * dt;	//roll 绕 y 轴
+	s_euler[1] += s_lpf_gyr[0] * dt;	//pitch 绕 x 轴（横向轴）
+	s_euler[2] += s_lpf_gyr[1] * dt;	//roll 绕 y 轴（纵向轴）
 
 	/*---- 3/4. 加速度计在时才做重力校正；离线时 pitch/roll 保留纯陀螺积分 ----*/
 	if (acc != NULL)
@@ -92,8 +142,8 @@ void imu_filter_Update(float gyr[3], float acc[3], float euler[3])
 			ay /= norm;
 			az /= norm;
 		}
-		accPitch = atan2f(ax, sqrtf(ay * ay + az * az));	//绕 x 轴倾角
-		accRoll  = atan2f(-ay, az);							//绕 y 轴倾角
+		accPitch = atan2f(ay, sqrtf(ax * ax + az * az));	//绕 x 轴（横向轴）倾角：重力落到 y 分量
+		accRoll  = atan2f(-ax, az);							//绕 y 轴（纵向轴）倾角：重力落到 x 分量
 
 		s_euler[1] = (1.0f - IMU_CF_BETA) * s_euler[1] + IMU_CF_BETA * accPitch;
 		s_euler[2] = (1.0f - IMU_CF_BETA) * s_euler[2] + IMU_CF_BETA * accRoll;
@@ -183,4 +233,28 @@ void imu_filter_GetAcc(float acc[3])
 	acc[0] = s_lpf_acc[0];
 	acc[1] = s_lpf_acc[1];
 	acc[2] = s_lpf_acc[2];
+}
+
+/**
+ * @brief  读回加速度零偏（上电静止 200 拍平均）
+ * @param  bias 输出 m/s²（x/y/z）
+ * @author camelliahm
+ */
+void imu_filter_GetAccBias(float bias[3])
+{
+	bias[0] = s_accBias[0];
+	bias[1] = s_accBias[1];
+	bias[2] = s_accBias[2];
+}
+
+/**
+ * @brief  读回陀螺零偏（上电静止 200 拍平均）
+ * @param  bias 输出 rad/s（x/y/z）
+ * @author camelliahm
+ */
+void imu_filter_GetGyrBias(float bias[3])
+{
+	bias[0] = s_gyrBias[0];
+	bias[1] = s_gyrBias[1];
+	bias[2] = s_gyrBias[2];
 }

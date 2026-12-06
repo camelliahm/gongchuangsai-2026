@@ -114,10 +114,15 @@ uint8_t nav_IsRingFamily(uint8_t type);	//本段是否属"目标区取放"族（
 uint8_t nav_HeadingIdx(void);			//当前机头的世界方向号（NAV_DIR_*）
 void    nav_ObserveObst(void);			//当前视觉帧 → 世界坐标障碍记忆（每拍调用）
 void    nav_BlockKnownObst(void);		//把记忆里压在某条边上的障碍转成堵边
+void    nav_TurnHold(void);				//旋转中守中心：按里程计位移给一点平移补偿
+void    nav_TurnHoldEnd(void);			//结束守中心相位（下次重记基准）
+void    nav_TurnReposStart(void);		//转身结束：记下回位目标
+uint8_t nav_TurnReposStep(void);		//回位：1 = 到位/超时
 
 //nav_seg.c
 uint8_t nav_MotionStep(void);			//平移 / 横移段到位判据与速度给定
 uint8_t nav_HopStep(void);				//路径跳转段：逐边平移 + 段末转向
+uint8_t nav_NodePathStep(void);			//节点序列段：首拍展开成转向+直行，之后交由通用段执行
 uint8_t nav_AlignStep(void);			//对准段：单次时限 + 超时重试
 uint8_t nav_LoadStep(void);				//装载段：等色 → 对准 → 复查 → 抓取
 uint8_t nav_GripStep(uint8_t slot, uint8_t mode);	//取放段：搬一件

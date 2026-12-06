@@ -2,6 +2,7 @@
 #include "nav_map.h"
 #include "nav_path.h"
 #include "avoid.h"
+#include "imu_filter.h"
 #include <math.h>
 
 //编排层（任务层）：航段调度与对外入口
@@ -10,6 +11,15 @@
 
 Nav_t s_nav;
 static uint8_t s_testSpin;		//1 = READY 态测试自转中：nav_Step 不因"非 RUNNING"归位
+static uint8_t s_holdOn;		//1 = 本相位正在守中心
+static uint8_t s_turnPhase;		//转向段相位：0 = 只转，1 = 转身后回位
+static float   s_repoX;			//回位目标（里程计世界系）
+static float   s_repoY;			//同上 Y
+static uint32_t s_repoTick;		//回位起始 tick（限时用）
+static float   s_driftVx;		//加速度积分得到的世界系速度估计(mm/s)
+static float   s_driftVy;		//同上 Y
+static float   s_driftPx;		//加速度积分得到的世界系位移估计(mm)
+static float   s_driftPy;		//同上 Y
 
 /**
  * @brief  本段逻辑失败：安全复位机构后跳过本段并续走，不投事件
@@ -135,8 +145,11 @@ static void nav_OdomToWorld(float *wx, float *wy)
 {
 	float s = sinf(s_nav.yaw0 * NAV_DEG2RAD);
 	float c = cosf(s_nav.yaw0 * NAV_DEG2RAD);
-	float dx = -s * chassisDrive.odomX + c * chassisDrive.odomY;	//场地 X 位移
-	float dy = -c * chassisDrive.odomX - s * chassisDrive.odomY;	//场地 Y 位移
+
+	/* 车体 → 场地：前进(odomY) 沿机头方向 (c,s)，右移(odomX) 沿 (s,−c)
+	 * ⚠ 这里曾把 odomX 的符号写反（旋转方向取成 −ψ），90°/270° 航向时整段位移被镜像 */
+	float dx = c * chassisDrive.odomY + s * chassisDrive.odomX;	//场地 X 位移
+	float dy = s * chassisDrive.odomY - c * chassisDrive.odomX;	//场地 Y 位移
 
 	*wx = (float)nav_PathNodeX((uint8_t)NAV_NODE_S) + dx;
 	*wy = (float)nav_PathNodeY((uint8_t)NAV_NODE_S) + dy;
@@ -323,6 +336,8 @@ void nav_SegStart(void)
 
 	s_nav.startX   = chassisDrive.odomX;
 	s_nav.startY   = chassisDrive.odomY;
+	s_holdOn       = 0u;		//新段：守中心基准在首次调用时重记
+	s_turnPhase    = 0u;		//新段：转向从"只转"相位开始
 	s_nav.startYaw = nav_WrapDeg(chassisDrive.odomYawCont);
 	s_nav.hold     = 0u;
 	s_nav.segTick  = now;
@@ -424,6 +439,212 @@ void nav_SegStart(void)
 }
 
 /**
+ * @brief  旋转中守中心：用里程计位移把车心拉回转身前的位置
+ * @note   四轮原地转时若打滑/阻力不均，车心会走位且越积越大（压黄区、压边）。
+ *         这里只在"只转不走"的相位调用；进入该相位首拍记下起点，之后按位置误差给
+ *         一点点平移补偿（死区 + 限幅，避免抖动）。离开相位由调用方清零 s_holdOn
+ * @author camelliahm
+ */
+void nav_TurnHold(void)
+{
+#if NAV_TURN_HOLD_ENABLE
+	float acc[3];
+	float bias[3];
+	float ax;
+	float ay;
+	float s;
+	float c;
+	float dt;
+	float axw;
+	float ayw;
+	float er;
+	float ef;
+	float cf;
+	float cr;
+
+	if (s_holdOn == 0u)
+	{
+		s_holdOn  = 1u;
+		s_driftVx = 0.0f;
+		s_driftVy = 0.0f;
+		s_driftPx = 0.0f;
+		s_driftPy = 0.0f;
+	}
+
+	/* 用加速度计观测车心平动：平地车体水平两轴 = ax/ay，去零偏后旋到里程计世界系。
+	 * 自转时轮子按指令转、车身却在地面上滑——这种跑位轮速里程计看不见，只能靠它 */
+	imu_filter_GetAcc(acc);
+	imu_filter_GetAccBias(bias);
+	ax = acc[0] - bias[0];
+	ay = acc[1] - bias[1];
+
+	dt = (float)CHASSIS_CTRL_PERIOD_MS / 1000.0f;
+	s  = sinf(chassisDrive.odomYawCont * NAV_DEG2RAD);
+	c  = cosf(chassisDrive.odomYawCont * NAV_DEG2RAD);
+
+	axw = (ax * c - ay * s) * 1000.0f;		//m/s² → mm/s²：右向分量
+	ayw = (ax * s + ay * c) * 1000.0f;		//前向分量
+
+	s_driftVx += axw * dt;
+	s_driftVy += ayw * dt;
+	s_driftVx *= (1.0f - 0.2f * dt);		//轻微泄漏，抑制零偏长期累积
+	s_driftVy *= (1.0f - 0.2f * dt);
+	s_driftPx += s_driftVx * dt;
+	s_driftPy += s_driftVy * dt;
+
+	//误差反投影到车体系（沿车体右 er、沿机头 ef）
+	er =  s_driftPx * c + s_driftPy * s;
+	ef = -s_driftPx * s + s_driftPy * c;
+
+	/* 转身中允许注入平移（把已跑出来的位移往回拉），死区 + 限幅；
+	 * 转身结束后还有相位 1 用里程计闭环补尾，补齐了才允许进入下一段 */
+	cf = 0.0f;
+	cr = 0.0f;
+
+	if (ef >  NAV_TURN_HOLD_DEAD) { cf = -ef * NAV_TURN_HOLD_KP; }
+	if (ef < -NAV_TURN_HOLD_DEAD) { cf = -ef * NAV_TURN_HOLD_KP; }
+	if (er >  NAV_TURN_HOLD_DEAD) { cr = -er * NAV_TURN_HOLD_KP; }
+	if (er < -NAV_TURN_HOLD_DEAD) { cr = -er * NAV_TURN_HOLD_KP; }
+
+	if (cf >  NAV_TURN_HOLD_MAX) { cf =  NAV_TURN_HOLD_MAX; }
+	if (cf < -NAV_TURN_HOLD_MAX) { cf = -NAV_TURN_HOLD_MAX; }
+	if (cr >  NAV_TURN_HOLD_MAX) { cr =  NAV_TURN_HOLD_MAX; }
+	if (cr < -NAV_TURN_HOLD_MAX) { cr = -NAV_TURN_HOLD_MAX; }
+
+	chassis.vy = (int16_t)cf;
+	chassis.vx = (int16_t)cr;
+#else
+	/* 守中心关闭：转身期间不注入平移，保持原来的"只转不走" */
+	chassis.vx = 0;
+	chassis.vy = 0;
+#endif
+}
+
+/**
+ * @brief  转身结束：记下"回位目标" = 当前位置 − 加速度计测到的跑位
+ * @author camelliahm
+ */
+void nav_TurnReposStart(void)
+{
+	s_repoX    = chassisDrive.odomX - s_driftPx;
+	s_repoY    = chassisDrive.odomY - s_driftPy;
+	s_repoTick = xTaskGetTickCount();
+}
+
+/**
+ * @brief  回位：把车心平移回转身前的位置
+ * @retval 1 = 已到位或超时；0 = 进行中
+ * @note   位移用轮速里程计闭环（这一段是纯平移，里程计可信）；限时 2 s
+ * @author camelliahm
+ */
+uint8_t nav_TurnReposStep(void)
+{
+	float ex;
+	float ey;
+	float s;
+	float c;
+	float er;
+	float ef;
+	float cf;
+	float cr;
+
+	ex = s_repoX - chassisDrive.odomX;
+	ey = s_repoY - chassisDrive.odomY;
+
+	if (((ex * ex) + (ey * ey)) < (8.0f * 8.0f))
+	{
+		chassis.vx = 0;
+		chassis.vy = 0;
+		return 1u;
+	}
+
+	if ((xTaskGetTickCount() - s_repoTick) > pdMS_TO_TICKS(2000u))
+	{
+		chassis.vx = 0;		//超时：放弃回位，别把车耗在这
+		chassis.vy = 0;
+		return 1u;
+	}
+
+	s = sinf(chassisDrive.odomYawCont * NAV_DEG2RAD);
+	c = cosf(chassisDrive.odomYawCont * NAV_DEG2RAD);
+
+	er = ex * c + ey * s;		//目标位移投影到车体右/前
+	ef = -ex * s + ey * c;
+
+	cf = ef * NAV_TURN_REPO_KP;
+	cr = er * NAV_TURN_REPO_KP;
+
+	if (cf >  NAV_TURN_REPO_MAX) { cf =  NAV_TURN_REPO_MAX; }
+	if (cf < -NAV_TURN_REPO_MAX) { cf = -NAV_TURN_REPO_MAX; }
+	if (cr >  NAV_TURN_REPO_MAX) { cr =  NAV_TURN_REPO_MAX; }
+	if (cr < -NAV_TURN_REPO_MAX) { cr = -NAV_TURN_REPO_MAX; }
+
+	chassis.vy = (int16_t)cf;
+	chassis.vx = (int16_t)cr;
+	return 0u;
+}
+
+/**
+ * @brief  结束守中心相位：下一次 nav_TurnHold() 会重记基准
+ * @author camelliahm
+ */
+void nav_TurnHoldEnd(void)
+{
+	s_holdOn = 0u;
+}
+
+/**
+ * @brief  段完成时按理想值重基准（不是清零）
+ * @note   转向：残差在 ±NAV_REBASE_YAW_DEG 内就把 odomYawCont 记成目标航向，
+ *         避免这次 2° 的误差污染下一段的 90°；
+ *         直行/横移：理想终点 = 段起点 + 方向×位移，残差在 ±NAV_REBASE_MM 内就吸附过去。
+ *         只改软件估计，不动 yaw0（世界方向基准），超容差一律不吸附
+ * @author camelliahm
+ */
+static void nav_RebaseSegEnd(void)
+{
+	const NavSeg_t *seg = &s_nav.map[s_nav.seg];
+	float e;
+	float rad;
+	float dirx;
+	float diry;
+	float ix;
+	float iy;
+	float ex;
+	float ey;
+
+	if ((seg->type == (uint8_t)NAV_SEG_TURN) || (seg->type == (uint8_t)NAV_SEG_TURN_ABS))
+	{
+		e = chassisDrive.odomYawCont - s_nav.targetYaw;
+
+		if ((e <= NAV_REBASE_YAW_DEG) && (e >= -NAV_REBASE_YAW_DEG))
+		{
+			chassisDrive.odomYawCont -= e;	//当前航向直接记成目标角
+		}
+	}
+	else if ((seg->type == (uint8_t)NAV_SEG_FORWARD) || (seg->type == (uint8_t)NAV_SEG_STRAFE))
+	{
+		rad  = s_nav.startYaw * NAV_DEG2RAD;
+		dirx = (seg->type == (uint8_t)NAV_SEG_FORWARD) ? -sinf(rad) : cosf(rad);
+		diry = (seg->type == (uint8_t)NAV_SEG_FORWARD) ?  cosf(rad) : sinf(rad);
+
+		if (s_nav.segDisp < 0) { dirx = -dirx; diry = -diry; }
+
+		ix = s_nav.startX + dirx * (float)((s_nav.segDisp < 0) ? -s_nav.segDisp : s_nav.segDisp);
+		iy = s_nav.startY + diry * (float)((s_nav.segDisp < 0) ? -s_nav.segDisp : s_nav.segDisp);
+
+		ex = ix - chassisDrive.odomX;
+		ey = iy - chassisDrive.odomY;
+
+		if (((ex * ex) + (ey * ey)) <= (NAV_REBASE_MM * NAV_REBASE_MM))
+		{
+			chassisDrive.odomX = ix;
+			chassisDrive.odomY = iy;
+		}
+	}
+}
+
+/**
  * @brief  执行当前航段，本段完成时返回 1
  * @note   转向 / 停留 / 零点确认段在此就地判定，其余段分派给 nav_seg.c；
  *         转向段只判到位，转角速度由姿态环 PID 产生；平移与横移段共用到位判据
@@ -444,9 +665,13 @@ uint8_t nav_SegStep(void)
 
 	case NAV_SEG_TURN:
 	case NAV_SEG_TURN_ABS:
-		chassis.vx = 0;
-		chassis.vy = 0;
+		if (s_turnPhase != 0u)
+		{
+			return nav_TurnReposStep();		//相位 1：把转身跑掉的位移补回来
+		}
+
 		chassis.w  = 0;
+		nav_TurnHold();		//相位 0：只观测跑位，不注入平移
 
 		err = chassisDrive.odomYawCont - s_nav.targetYaw;
 		if (err < 0.0f) { err = -err; }
@@ -458,7 +683,15 @@ uint8_t nav_SegStep(void)
 		}
 
 		s_nav.hold++;
-		return (s_nav.hold >= NAV_TURN_HOLD_CNT) ? 1u : 0u;
+
+		if (s_nav.hold >= NAV_TURN_HOLD_CNT)
+		{
+			nav_TurnHoldEnd();
+			nav_TurnReposStart();	//转到目标：切到回位相位
+			s_turnPhase = 1u;
+		}
+
+		return 0u;
 
 	case NAV_SEG_HOME:
 		chassis.vx = 0;
@@ -495,6 +728,9 @@ uint8_t nav_SegStep(void)
 
 	case NAV_SEG_HOP:
 		return nav_HopStep();
+
+	case NAV_SEG_NODEPATH:
+		return nav_NodePathStep();
 	}
 }
 
@@ -656,6 +892,11 @@ bool nav_LoadTest(uint8_t plan)
 	if (plan == (uint8_t)NAV_TEST_SPIN_CW)
 	{
 		return nav_Load(s_spinCwMap, NAV_SPIN_CW_NUM);
+	}
+
+	if (plan == (uint8_t)NAV_TEST_NODEPATH)
+	{
+		return nav_Load(s_nodePathMap, NAV_NODE_PATH_MAP_NUM);
 	}
 #else
 	(void)plan;
@@ -843,6 +1084,7 @@ void nav_Step(void)
 		return;
 	}
 
+	nav_RebaseSegEnd();		//段完成：按理想值重基准，误差不跨段累积
 	s_nav.seg++;
 
 	if ((s_nav.seg >= s_nav.mapNum) || (s_nav.map[s_nav.seg].type == NAV_SEG_END))

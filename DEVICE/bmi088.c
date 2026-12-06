@@ -256,6 +256,17 @@ static uint8_t acc_read_reg(uint8_t reg)
 	return v;
 }
 
+/**
+ * @brief  读加速度计任意寄存器（诊断用）
+ * @param  reg 寄存器地址
+ * @retval 寄存器值
+ * @author camelliahm
+ */
+uint8_t bmi088_AccRegRead(uint8_t reg)
+{
+	return acc_read_reg(reg);
+}
+
 static void acc_write_reg(uint8_t reg, uint8_t val)
 {
 	cs_acc(1);
@@ -381,14 +392,19 @@ bool bmi088_Init(void)
 	gyr_write_reg(0x10u, 0x02u);
 	gyr_write_reg(0x11u, 0x00u);
 
-	//加速度计：在线才配置（不在线时写寄存器无意义）
+	//加速度计：在线才配置（顺序按 Bosch/Linux 驱动：先 0x7D 使能，再 0x7C 退 suspend）
 	if (bmi088AccOk != 0u)
 	{
-		acc_write_reg(0x7Eu, 0xB6u);
-		bmi088_DelayNop(50000u);
-		acc_write_reg(0x41u, 0x00u);
-		acc_write_reg(0x40u, 0xA7u);
-		acc_write_reg(0x7Du, 0x04u);
+		(void)acc_read_reg(0x1Du);			//哑读 INT_STATUS：开 SPI 接口
+		acc_write_reg(0x7Eu, 0xB6u);		//软复位
+		bmi088_DelayNop(20000u);			//约 6 ms，满足 ≥1 ms
+		(void)acc_read_reg(0x1Du);			//复位后再哑读一次，重新开 SPI
+		acc_write_reg(0x7Du, 0x04u);		//使能加速度计 + 温度
+		bmi088_DelayNop(100000u);			//约 30 ms，满足 ≥5 ms
+		acc_write_reg(0x7Cu, 0x00u);		//退出 suspend
+		bmi088_DelayNop(20000u);			//≥1 ms
+		acc_write_reg(0x41u, 0x00u);		//量程 ±3g
+		acc_write_reg(0x40u, 0xA7u);		//ODR/OSR
 	}
 
 	//配置后再确认一次：陀螺仪必须仍在，加速度计按实际结果
@@ -432,6 +448,7 @@ void bmi088_ReadAccRaw(int16_t acc[3])
 
 	cs_acc(1);
 	spi_write_byte(0x12u | 0x80u);	//起始寄存器 0x12，读
+	(void)spi_read_byte();			//加速度计：地址后首字节无效
 	for (i = 0u; i < 6u; i++) { buf[i] = spi_read_byte(); }
 	cs_acc(0);
 

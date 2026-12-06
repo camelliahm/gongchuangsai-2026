@@ -108,6 +108,13 @@ static const NavSeg_t s_testChassisMap[] = {	//底盘动作表
 };
 #define NAV_TEST_CHASSIS_NUM	((uint16_t)(sizeof(s_testChassisMap) / sizeof(s_testChassisMap[0])))	//底盘动作表段数
 
+/* 节点序列表：序列由 #P 下发，段内展开成"逐边转向 + 直行"；未下发时本段直接完成 */
+static const NavSeg_t s_nodePathMap[] = {	//节点序列表
+	{ NAV_SEG_NODEPATH, 0, 0, 0 },									//按 #P 序列走
+	{ NAV_SEG_END,      0, 0, 0 },									//终点
+};
+#define NAV_NODE_PATH_MAP_NUM	((uint16_t)(sizeof(s_nodePathMap) / sizeof(s_nodePathMap[0])))	//节点序列表段数
+
 /* 找路表：只走 HOP，验证走廊图 / 逐边转向 / 遇障退回重找 / 障碍记忆绕行 */
 static const NavSeg_t s_testPathMap[] = {	//找路表
 	{ NAV_SEG_HOP, NAV_HOP(NAV_NODE_QR, NAV_DIR_PX),  NAV_MAP_SPEED_LANE, NAV_HOP_TIMEOUT_MS },	//S → 读码点

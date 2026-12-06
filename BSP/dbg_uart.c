@@ -723,6 +723,24 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 		break;
 
 	/*
+	 * #N<数字序列>：装订节点序列（PC 规划结果直接下发），如 #N0369；#N 无参 = 清空
+	 * 只在 IDLE/READY 受理；序列合法后需装 #M5 表再启动
+	 */
+	case 'N':
+		if ((chassis.state == CHS_IDLE) || (chassis.state == CHS_READY))
+		{
+			if (len == 2u)
+			{
+				ok = (nav_NodePathSet(NULL, 0u) == true) ? 1u : 0u;
+			}
+			else
+			{
+				ok = (nav_NodePathSet(&line[2], (uint8_t)(len - 2u)) == true) ? 1u : 0u;
+			}
+		}
+		break;
+
+	/*
 	 * #W<轮号><dir>：轮号 1~4 对应地址 0x01~0x04，dir 0/1 是驱动器原始方向，
 	 * 不经过轮子符号修正，用于实车逐个确认转向；#W0 停全部四轮（保持使能）。
 	 * 只在 IDLE / READY 受理：RUNNING 下底盘速度每 5 ms 覆盖，点不动。
@@ -870,6 +888,10 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 			{
 				ok = (nav_LoadTest((uint8_t)NAV_TEST_PATH) == true) ? 1u : 0u;
 			}
+			else if (plan == 5u)
+			{
+				ok = (nav_LoadTest((uint8_t)NAV_TEST_NODEPATH) == true) ? 1u : 0u;
+			}
 			else
 			{
 				ok = 0u;
@@ -900,7 +922,12 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 	}
 
 	//JustFloat 模式不回文本 ACK：否则 $ACK 会混进二进制帧把波形打乱
+	//例外：#N（下发节点序列）无论什么模式都回一行文本 ACK，PC 工具要靠它确认是否收下
 	if ((s_mode != 1u) && (s_mode != 3u) && (s_mode != 5u) && (s_mode != 6u))
+	{
+		dbg_Ack(cmd, ok);
+	}
+	else if (line[1] == 'N')
 	{
 		dbg_Ack(cmd, ok);
 	}

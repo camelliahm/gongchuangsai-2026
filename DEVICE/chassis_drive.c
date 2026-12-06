@@ -15,6 +15,7 @@ __IO ChassisMotor_t chassisMotor[CHASSIS_MOTOR_NUM];	//四台电机的反馈槽�
 //四轮闭环在驱动器内部完成，MCU 只做底盘级姿态修正：yaw 误差叠加到 w
 //⚠ 调度器启动前不调用 PID_Calculate()，避免 xTaskGetTickCount() 未就绪
 static PID_TypeDef s_yawPid;			//航向姿态环 PID 实例
+static uint16_t s_zuptCnt;				//静止冻结计数：达到门限则停止航向积分
 static uint16_t s_slipHold;				//打滑退让剩余拍数：>0 时横移分量减半
 static float    s_z1p;					//MMAC 模型+（b=+1）状态1：估计角速度(°/s)
 static float    s_z2p;					//MMAC 模型+ 状态2：估计扰动(°/s)
@@ -46,10 +47,10 @@ static uint8_t s_brakeTxIdx;	//停机逐轮放行下标
 #define YAW_FINE_DEG_S		(15.0f)		//末段蠕行允许角速度(度/s)：降到位速度，轮子才来得及在窗口内停住
 #define YAW_STRAFE_FIX_MAX	(400.0f)	//纯横移时的航向修正上限(0.1度/s)=40°/s：26 时压不住扰动（实测 YAW 仍爬到 115），放宽到 40
 #define YAW_STRAFE_FIX_ENABLE	(1)		//1 = 横移期间也纠航向（受 YAW_STRAFE_FIX_MAX 限幅，航向有界）；0 = 屏蔽（无反馈，偏差会累积，只作短测）
-#define YAW_SLIP_ENABLE		(0)			//1 = 横移判滑退让（减 vx）；0 = 关闭，先排除退让对轮速配对的干扰
-#define YAW_SLIP_RATE_DEG	(15.0f)		//横移打滑判定：实测角速度超过此值(°/s)即认为在滑
-#define YAW_SLIP_HOLD_MS	(200u)		//打滑退让保持时间(ms)
-#define YAW_SLIP_GAIN		(0.5f)		//退让期间横移分量的缩放
+#define YAW_SLIP_ENABLE		(1)			//1 = 横移判滑退让（偏差判据 + 比例退让）；0 = 关闭
+#define YAW_SLIP_RATE_DEG	(8.0f)		//横移甩尾判据：|实测−指令| 角速度超过此值(°/s)即判滑
+#define YAW_SLIP_HOLD_MS	(150u)		//打滑退让保持时间(ms)
+#define YAW_SLIP_GAIN		(0.6f)		//退让期间横移分量的下限比例
 #define YAW_STRAFE_SLOW_DEG	(4.0f)		//横移退让起点(°)：航向误差超过它开始降横移速度
 #define YAW_STRAFE_STOP_DEG	(20.0f)		//横移退让终点(°)：误差到这里降到最小横移比例
 #define YAW_STRAFE_SLOW_MIN	(0.35f)		//横移退让下限：再多也只是这个比例，不至于完全停住
@@ -410,7 +411,8 @@ static void chassis_UpdateOdom(void)
 	float yawRad;
 	float c;
 	float s;
-	float x2;
+	float gyrInc;		//本拍陀螺实测转角(度)
+	uint8_t hasGyr;		//1 = 陀螺在线，航向用陀螺积分
 	uint8_t i;
 
 	/* 各轮本周期位移(mm) = 线速度(mm/s) × 周期(s)。
@@ -458,47 +460,88 @@ static void chassis_UpdateOdom(void)
 	dy = (d[0] + d[1] + d[2] + d[3]) * 0.25f;
 	dx = (d[0] + d[3] - d[1] - d[2]) * 0.25f;
 
-	/* 偏航：左右两侧速度差 / 两倍轮心到车心距离 → 角度增量(度)。
-	 * 麦轮原地转时每轮线速度 = w·(LX+LY)，左右差 = 2·w·(LX+LY)，
-	 * 故分母是 2×(LX+LY)，不是轮距 —— 用轮距会算成两倍 */
+	/* 偏航（轮速差）：只作打滑判据，不再作为航向源 */
 	vLeft  = (d[0] + d[2]) * 0.5f;
 	vRight = (d[1] + d[3]) * 0.5f;
 	dyaw   = ((vRight - vLeft) / (2.0f * (CHASSIS_LX_MM + CHASSIS_LY_MM))) * (180.0f / 3.14159265f);
 
+	/* 陀螺本拍实际转角（去零偏 + 比例标定） */
+	gyrInc = 0.0f;
+	hasGyr = 0u;
+
+	if (bmi088Ok != 0u)
+	{
+		float gyr[3];
+		float bias[3];
+
+		imu_filter_GetGyrRaw(gyr);
+		imu_filter_GetGyrBias(bias);
+		gyrInc = IMU_YAW_SIGN * (gyr[2] - bias[2]) * IMU_GYR_SCALE
+				 * (180.0f / 3.14159265f) * ((float)CHASSIS_CTRL_PERIOD_MS / 1000.0f);
+		hasGyr = 1u;
+	}
+
+	/* 静止冻结（ZUPT）：四轮无指令、实测转速都很小并持续 200 ms → 航向不再积分，
+	 * 避免零偏在停车期间继续累积 */
+	if ((chassis.vx == 0) && (chassis.vy == 0) && (chassis.w == 0)
+		&& (chassisMotor[0].vel < CHASSIS_ZUPT_RPM) && (chassisMotor[0].vel > -CHASSIS_ZUPT_RPM)
+		&& (chassisMotor[1].vel < CHASSIS_ZUPT_RPM) && (chassisMotor[1].vel > -CHASSIS_ZUPT_RPM)
+		&& (chassisMotor[2].vel < CHASSIS_ZUPT_RPM) && (chassisMotor[2].vel > -CHASSIS_ZUPT_RPM)
+		&& (chassisMotor[3].vel < CHASSIS_ZUPT_RPM) && (chassisMotor[3].vel > -CHASSIS_ZUPT_RPM))
+	{
+		if (s_zuptCnt < CHASSIS_ZUPT_CNT) { s_zuptCnt++; }
+	}
+	else
+	{
+		s_zuptCnt = 0u;
+	}
+
+	if (s_zuptCnt >= CHASSIS_ZUPT_CNT)
+	{
+		gyrInc = 0.0f;
+	}
+
+	/* 打滑比值：轮子说转了多少 vs 陀螺实际转了多少。
+	 * 轮子猛转、陀螺几乎不转 → 原地打滑 → 本拍平动位移同样不可信，按比例压掉。
+	 * 只在"确实在转"（|dyaw| 超过门限）时判 */
+	if ((hasGyr != 0u) && (dyaw > CHASSIS_ODOM_SLIP_TURN))
+	{
+		float r = gyrInc / dyaw;
+
+		if (r > 1.0f) { r = 1.0f; }
+		if (r < CHASSIS_ODOM_SLIP_MIN) { r = CHASSIS_ODOM_SLIP_MIN; }
+		dy *= r;
+		dx *= r;
+	}
+	else if ((hasGyr != 0u) && (dyaw < -CHASSIS_ODOM_SLIP_TURN))
+	{
+		float r = (-gyrInc) / (-dyaw);
+
+		if (r > 1.0f) { r = 1.0f; }
+		if (r < CHASSIS_ODOM_SLIP_MIN) { r = CHASSIS_ODOM_SLIP_MIN; }
+		dy *= r;
+		dx *= r;
+	}
+
 	/* 把位移增量投影到世界坐标系（用当前 yaw 旋转）。
-	 * 用泰勒展开算 sin/cos，避免引入 math 库的重型 sinf/cosf；
-	 * 泰勒展开只在 |角| 小时准确，故这里取归一化副本 odomYaw 而非常量累加的 odomYawCont。 */
+	 * ⚠ 必须用真 sinf/cosf：这里取的是归一化到 −180~180° 的 odomYaw，
+	 *   在 180° 附近泰勒展开完全失真（sin π 近似成 0.5、cos π 近似成 0.1），
+	 *   会让 180° 航向下的前进里程被算到错误轴上，导航段永远判不到头。 */
 	yawRad = chassisDrive.odomYaw * 3.14159265f / 180.0f;
-	x2     = yawRad * yawRad;
-	s      = yawRad * (1.0f - x2 / 6.0f + x2 * x2 / 120.0f);	//sin 近似
-	c      = 1.0f - x2 / 2.0f + x2 * x2 / 24.0f;				//cos 近似
+	s      = sinf(yawRad);
+	c      = cosf(yawRad);
 
 	chassisDrive.odomX += dx * c - dy * s;
 	chassisDrive.odomY += dx * s + dy * c;
 
-	/* 航向只由陀螺仪角速度积分得到。轮速差 dyaw 不再掺进来 —— 姿态环的输出
-	 * 就是轮速差，再把它当航向测量等于把执行量当反馈量，闭环自激。
-	 * ⚠ 陀螺仪 yaw 符号(IMU_YAW_SIGN)须依安装朝向实测后校准。
-	 * 结果走连续域：单调累加，跨 ±180 不跳变，导航到位判据与姿态环
-	 * 的误差才有意义（否则 179°→-180° 会算出几百度的假误差） */
+	/* 航向只由陀螺仪积分（去零偏、乘比例、静止冻结）。轮速差 dyaw 只在陀螺掉线时兜底 */
+	if (hasGyr != 0u)
 	{
-		float gyr[3], gyrYawDeg, dt;
-
-		dt = (float)CHASSIS_CTRL_PERIOD_MS / 1000.0f;
-
-		if (bmi088Ok != 0u)
-		{
-			//航向积分用原始角速度：低通值在 5ms/α=0.15 下滞后约 30ms，
-			//240°/s 就是 7° 的航向滞后 —— 姿态环据此刹车必然冲过目标
-			imu_filter_GetGyrRaw(gyr);
-			gyrYawDeg = IMU_YAW_SIGN * gyr[2] * (180.0f / 3.14159265f);	//rad/s → 度/s
-			chassisDrive.odomYawCont += gyrYawDeg * dt;
-		}
-		else
-		{
-			//IMU 不在线时的兜底：没有别的航向源，只能退回轮速差推算
-			chassisDrive.odomYawCont += dyaw;
-		}
+		chassisDrive.odomYawCont += gyrInc;
+	}
+	else
+	{
+		chassisDrive.odomYawCont += dyaw;
 	}
 
 	//归一化副本：内部三角函数近似与对外显示用
@@ -773,23 +816,29 @@ void chassis_DriveStep(void)
 		{
 			float gyr[3];
 			float rate;
+			float cmd;
+			float dev;
+			float k;
 
 			imu_filter_GetGyrRaw(gyr);
-			rate = IMU_YAW_SIGN * gyr[2] * 57.29578f;	//rad/s → 度/s
+			rate = IMU_YAW_SIGN * gyr[2] * 57.29578f;	//实测角速度(°/s)
+			cmd  = (float)chassis.w / 10.0f;			//指令角速度(°/s)
+			dev  = rate - cmd;							//判"指令之外"的转动：横移时 cmd≈0
 
-			if (rate < 0.0f) { rate = -rate; }
+			if (dev < 0.0f) { dev = -dev; }
 
-			if (rate > YAW_SLIP_RATE_DEG)
+			if (dev > YAW_SLIP_RATE_DEG)
 			{
 				s_slipHold = (uint16_t)(YAW_SLIP_HOLD_MS / CHASSIS_CTRL_PERIOD_MS);
+
+				/* 比例退让：偏得越多退得越多，下限 YAW_SLIP_GAIN */
+				k = 1.0f - (dev - YAW_SLIP_RATE_DEG) * 0.02f;
+				if (k < YAW_SLIP_GAIN) { k = YAW_SLIP_GAIN; }
+				vxOut = (int16_t)((float)vxOut * k);
 			}
 			else if (s_slipHold > 0u)
 			{
 				s_slipHold--;
-			}
-
-			if (s_slipHold > 0u)
-			{
 				vxOut = (int16_t)((float)vxOut * YAW_SLIP_GAIN);
 			}
 		}

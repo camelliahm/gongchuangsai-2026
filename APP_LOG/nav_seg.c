@@ -1,10 +1,11 @@
 #include "nav_priv.h"
+#include "nav_geom.h"
 #include "avoid.h"
 #include <math.h>
 
 //编排层航段实现：平移 / 横移到位判据、对准段、装载段、取放段
 
-#define NAV_STRAFE_CRAB_RATIO	(0.35f)	//横移斜行比例：vy = 比例 × vx（试验用，让辊子多滚少滑）
+#define NAV_STRAFE_CRAB_RATIO	(0.0f)	//横移斜行比例：vy = 比例 × vx；0 = 纯横移（斜行试验已关）
 
 /**
  * @brief  平移 / 横移段：按"位移在段方向上的投影"判到位并给速度
@@ -147,8 +148,7 @@ uint8_t nav_HopStep(void)
 	//到达转向阶段：只等姿态环收敛并保持，不再平移
 	if (s_nav.hopPhase == 1u)
 	{
-		chassis.vx = 0;
-		chassis.vy = 0;
+		nav_TurnHold();		//转身期间守住车心，防止把车挪走
 
 		err = chassisDrive.odomYawCont - s_nav.targetYaw;
 		if (err < 0.0f) { err = -err; }
@@ -165,6 +165,7 @@ uint8_t nav_HopStep(void)
 			return 0u;
 		}
 
+		nav_TurnHoldEnd();
 		s_nav.curNode = s_nav.hopTarget;	//本段走完：车已在目标节点上
 		return 1u;
 	}
@@ -172,8 +173,7 @@ uint8_t nav_HopStep(void)
 	//换向对准阶段：转到本边方向后再平移
 	if (s_nav.hopPhase == 3u)
 	{
-		chassis.vx = 0;
-		chassis.vy = 0;
+		nav_TurnHold();		//同上
 
 		err = chassisDrive.odomYawCont - s_nav.targetYaw;
 		if (err < 0.0f) { err = -err; }
@@ -190,12 +190,25 @@ uint8_t nav_HopStep(void)
 			return 0u;
 		}
 
-		//转到位：从当前位置重新起算这一边的位移基准
-		s_nav.hold   = 0u;
-		s_nav.startX = chassisDrive.odomX;
-		s_nav.startY = chassisDrive.odomY;
+		//转到位：先回位，补完再走这一边
+		nav_TurnHoldEnd();
+		s_nav.hold     = 0u;
 		s_nav.startYaw = nav_WrapDeg(chassisDrive.odomYawCont);
-		s_nav.hopPhase = 0u;
+		nav_TurnReposStart();
+		s_nav.hopPhase = 4u;
+		return 0u;
+	}
+
+	//相位 4：换向后的回位（把转身跑掉的位移补回来，补完才走这一边）
+	if (s_nav.hopPhase == 4u)
+	{
+		if (nav_TurnReposStep() != 0u)
+		{
+			s_nav.hopPhase = 0u;
+			s_nav.startX   = chassisDrive.odomX;	//回位结束：位移基准按回位后的实际位置重取
+			s_nav.startY   = chassisDrive.odomY;
+		}
+
 		return 0u;
 	}
 
@@ -562,4 +575,133 @@ uint8_t nav_GripStep(uint8_t slot, uint8_t mode)
 	}
 
 	return 1u;
+}
+
+/*---- 节点序列（#P 下发）----------------------------------------*/
+
+static uint8_t  s_nodePath[NAV_NODE_PATH_MAX];			//节点序列（段号即节点号）
+static uint8_t  s_nodePathNum;							//序列长度；0 = 未下发
+static uint8_t  s_nodePathBuilt;						//1 = 已展开成 s_dynMap
+static NavSeg_t s_dynMap[(NAV_NODE_PATH_MAX * 2u) + 1u];	//展开结果：每对节点 = 一段绝对转向 + 一段直行
+static uint8_t  s_dynNum;								//展开后的段数（含 END）
+
+/**
+ * @brief  装订 #P 下发的节点序列
+ * @param  digits 数字字符序列（'0'~'9'）  n 节点个数
+ * @retval true = 合法并已装订；false = 越界或相邻节点之间没有直走廊
+ * @note   NULL / n=0 表示清空；装订后需重新进 NODEPATH 段才会展开
+ * @author camelliahm
+ */
+bool nav_NodePathSet(const char *digits, uint8_t n)
+{
+	uint8_t i;
+
+	s_nodePathNum   = 0u;
+	s_nodePathBuilt = 0u;
+
+	if ((digits == NULL) || (n == 0u))
+	{
+		return true;
+	}
+
+	if ((n < 2u) || (n > (uint8_t)NAV_NODE_PATH_MAX))
+	{
+		return false;
+	}
+
+	for (i = 0u; i < n; i++)
+	{
+		if ((digits[i] < '0') || (digits[i] > '9'))
+		{
+			return false;
+		}
+
+		s_nodePath[i] = (uint8_t)(digits[i] - '0');
+
+		if (s_nodePath[i] >= (uint8_t)NAV_NODE_NUM)
+		{
+			return false;
+		}
+	}
+
+	for (i = 1u; i < n; i++)
+	{
+		if (nav_PathEdgeOf(s_nodePath[i - 1u], s_nodePath[i]) == NAV_EDGE_NONE)
+		{
+			return false;	//不相邻：整条拒绝，避免车走到一半没路
+		}
+	}
+
+	s_nodePathNum = n;
+	return true;
+}
+
+/**
+ * @brief  节点序列段：首拍把序列展开成"绝对转向 + 直行"的段表，之后交给通用段执行
+ * @retval 1 = 无序列可走（本段直接完成）；0 = 已展开，继续
+ * @note   展开后 s_nav.map 指向 s_dynMap 并从第 0 段重开，故本函数只在首拍有实际动作
+ * @author camelliahm
+ */
+uint8_t nav_NodePathStep(void)
+{
+	uint8_t i;
+	uint8_t n = 0u;
+	int16_t x0;
+	int16_t y0;
+	int16_t x1;
+	int16_t y1;
+	int32_t dx;
+	int32_t dy;
+	uint8_t dir;
+
+	if (s_nodePathNum < 2u)
+	{
+		return 1u;
+	}
+
+	if (s_nodePathBuilt != 0u)
+	{
+		return 0u;
+	}
+
+	for (i = 1u; i < s_nodePathNum; i++)
+	{
+		x0 = nav_PathNodeX(s_nodePath[i - 1u]);
+		y0 = nav_PathNodeY(s_nodePath[i - 1u]);
+		x1 = nav_PathNodeX(s_nodePath[i]);
+		y1 = nav_PathNodeY(s_nodePath[i]);
+
+		dx = (int32_t)x1 - (int32_t)x0;
+		dy = (int32_t)y1 - (int32_t)y0;
+
+		if (dx > 0)			{ dir = NAV_DIR_PX; }
+		else if (dx < 0)	{ dir = NAV_DIR_NX; }
+		else if (dy > 0)	{ dir = NAV_DIR_PY; }
+		else				{ dir = NAV_DIR_NY; }
+
+		/* 每一对节点展开成一段 HOP：逐边先转到世界方向、再平移、带到位判据。
+		 * 不用 TURN_ABS + FORWARD 拼：那条路的到位投影在换向后算不到边长，车会一直走 */
+		s_dynMap[n].type    = (uint8_t)NAV_SEG_HOP;
+		s_dynMap[n].value   = NAV_HOP(s_nodePath[i], dir);
+		s_dynMap[n].speed   = NAV_MAP_SPEED_LANE;
+		s_dynMap[n].timeout = NAV_HOP_TIMEOUT_MS;
+		n++;
+	}
+
+	s_dynMap[n].type    = (uint8_t)NAV_SEG_END;
+	s_dynMap[n].value   = 0;
+	s_dynMap[n].speed   = 0;
+	s_dynMap[n].timeout = 0u;
+	n++;
+
+	s_dynNum        = n;
+	s_nodePathBuilt = 1u;
+
+	//切到展开后的段表，从第 0 段重新开始
+	s_nav.map    = s_dynMap;
+	s_nav.mapNum = s_dynNum;
+	s_nav.seg    = 0u;
+	nav_SegStart();
+
+	return 0u;
 }

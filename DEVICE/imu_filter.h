@@ -27,6 +27,14 @@ void imu_filter_GetEuler(float euler[3]);
 void imu_filter_GetGyr(float gyr[3]);
 void imu_filter_GetAcc(float acc[3]);
 
+//读回加速度零偏（上电静止平均，m/s²）
+void imu_filter_GetAccBias(float bias[3]);
+
+//读回陀螺零偏（上电静止平均，rad/s）
+void imu_filter_GetGyrBias(float bias[3]);
+
+#define IMU_GYR_SCALE	(1.0f)		//陀螺比例标定：原地转 360° 实测 n° 时改成 360/n
+
 //读回原始（未低通）角速度(rad/s)：航向积分 / 姿态环的测量值用这一路
 void imu_filter_GetGyrRaw(float gyr[3]);
 

@@ -34,6 +34,10 @@
 #define CHASSIS_DRIVE_VEL_MAX_RPM	(500u)	//单轮速度上限(RPM)，防止指令打爆电机
 #define CHASSIS_ODOM_SLIP_RATIO		(1.15f)	//里程计打滑剔除：某轮|转速|超过其余三轮平均的此倍数即按平均值折算（1.30 判得太晚，收到 1.15）
 #define CHASSIS_ODOM_SLIP_MIN_RPM	(5.0f)	//打滑剔除去重门限(RPM)：其余三轮平均低于此值不判滑，避免静止噪声
+#define CHASSIS_ODOM_SLIP_TURN	(0.03f)	//轮速/陀螺打滑判据门限(度/拍)：|dyaw| 超过它才比较（约 6°/s）
+#define CHASSIS_ODOM_SLIP_MIN	(0.3f)	//打滑时里程按此比例保底，不压到 0
+#define CHASSIS_ZUPT_RPM		(3.0f)	//静止冻结：四轮实测转速都低于此值才算静止
+#define CHASSIS_ZUPT_CNT		(40u)	//静止冻结持续拍数：40×5 ms = 200 ms
 
 /*---- IMU yaw 参数 ----*/
 //航向由陀螺仪角速度积分得到，不掺轮速差：轮速差是姿态环的输出

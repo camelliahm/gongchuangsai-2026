@@ -24,6 +24,7 @@ typedef enum {
 	NAV_SEG_RING_BASE,	//回入口基准位：沿机头方向退回 NAV_MAP_RING_DOCK_NUM 号位，value 忽略
 	NAV_SEG_HOP,		//去某节点：value = NAV_HOP(节点号, 到达方向)，怎么走由 nav_PathFind() 运行时算
 	NAV_SEG_TURN_ABS,	//绝对航向转向：value = 相对导航起始航向的绝对角(0.1 度)，取最近的等价角
+	NAV_SEG_NODEPATH,	//按 #P 下发的节点序列走：段内展开成"逐边转向 + 直行"，value 忽略
 } NavSegType_t;
 
 /*---- 路径跳转段（NAV_SEG_HOP）----*/
@@ -58,6 +59,14 @@ typedef enum {
 #define NAV_DECEL_VEL		(120)		//降速后的速度(mm/s)
 #define NAV_SEG_TIMEOUT_MS	(20000u)	//平移/停留段的默认超时；转向段应显式给 timeout
 #define NAV_TURN_TIMEOUT_MS	(40000u)	//转向段建议超时（姿态环收敛慢，180° 约需 24s）
+#define NAV_TURN_HOLD_ENABLE	(1)		//1 = 转身时用加速度计守中心；0 = 只转不补
+#define NAV_TURN_HOLD_KP	(1.2f)		//旋转守中心：位置误差(mm) → 速度(mm/s)
+#define NAV_TURN_HOLD_MAX	(60.0f)		//守中心补偿速度上限(mm/s)
+#define NAV_TURN_HOLD_DEAD	(6.0f)		//守中心死区(mm)：小于它不动，避免抖
+#define NAV_TURN_REPO_KP	(1.5f)		//转身后回位：位置误差(mm) → 速度(mm/s)
+#define NAV_TURN_REPO_MAX	(100.0f)	//回位速度上限(mm/s)
+#define NAV_REBASE_YAW_DEG	(1.5f)		//段末重基准容差：转角残差在 ±1.5° 内才吸附（5° 会把斜着走掩盖掉）
+#define NAV_REBASE_MM		(15.0f)		//段末重基准容差：位移残差在 ±15 mm 内才吸附
 
 /*---- 调试测试表（仅 UART4 调试通道用）----*/
 #ifndef NAV_TEST_PLAN
@@ -67,6 +76,9 @@ typedef enum {
 #define NAV_TEST_PATH		(2u)		//测试表号：只走 HOP，验证找路与障碍记忆
 #define NAV_TEST_SPIN_CCW	(3u)		//测试表号：纯自转 90° 逆时针
 #define NAV_TEST_SPIN_CW	(4u)		//测试表号：纯自转 90° 顺时针
+#define NAV_TEST_NODEPATH	(5u)		//测试表号：按 #P 下发的节点序列走
+
+#define NAV_NODE_PATH_MAX	(100u)		//#N 节点序列上限：绕行时同一节点会重复出现；100 段展开表约占 2.4 KB RAM
 
 /*---- 对准段（NAV_SEG_ALIGN）：⚠ 除窗口外全为占位值，待实测 ----*/
 #define NAV_ALIGN_TOL_MM		(10)		//对准到位窗口(mm)：前后 / 左右同时进入才算居中
@@ -184,7 +196,8 @@ void    nav_ClearObst(void);		//清障碍记忆与堵边位图
 
 /*---- 地图装订（调试通道换表用）----*/
 bool nav_LoadDefault(void);			//装订正式路线表
-bool nav_LoadTest(uint8_t plan);	//装订测试表：NAV_TEST_CHASSIS / NAV_TEST_PATH / NAV_TEST_SPIN_CCW / NAV_TEST_SPIN_CW
+bool nav_LoadTest(uint8_t plan);	//装订测试表：NAV_TEST_CHASSIS / NAV_TEST_PATH / NAV_TEST_SPIN_CCW / NAV_TEST_SPIN_CW / NAV_TEST_NODEPATH
+bool nav_NodePathSet(const char *digits, uint8_t n);	//装订 #P 节点序列（NULL/0 = 清空）；返回是否合法
 #endif
 
 #endif
