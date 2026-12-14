@@ -1,0 +1,9 @@
+{
+    "cmake.sourceDirectory": "${workspaceFolder}",
+    "cmake.autoDetectSourceDirectory": false,
+    "files.associations": {
+        "*.h": "cpp",
+        "*.c": "c",
+        "*.cpp": "cpp"
+    }
+}

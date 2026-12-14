@@ -1,0 +1,19 @@
+{
+    // 双脑工程工作区：F4 = 执行层（STM32F407，C），LCB = 上位机（鲁班猫，C++17）
+    // 两个文件夹各自带一份 .vscode 配置，任务与调试互不干扰
+    "folders": [
+        {
+            "name": "F4 (STM32F407)",
+            "path": "STM32F407_CAN_Position"
+        },
+        {
+            "name": "LCB (鲁班猫)",
+            "path": "LINUX_HOST"
+        }
+    ],
+    "settings": {
+        "files.associations": {
+            "*.h": "c"
+        }
+    }
+}
