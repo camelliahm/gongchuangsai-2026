@@ -6,31 +6,19 @@
 
 //公共契约层：地址宏 / 消息码 / 状态与事件枚举 / Chassis_t / 任务参数 / 对外接口
 
-/*---- 功能开关 ----*/
-//1 = 有上位机，CAN 指令层生效；0 = 无上位机，指令层不生效（纯自治）
-//只闸速度指令（DriveCmd）、机构指令（aux_HandleCmd）与系统段使能/启动/停止（SysCmd），
-//反馈接收与各模块周期任务不受影响；急停 CMD_ESTOP / 解除故障 CMD_CLEAR_FAULT 常开——
-//它们是唯一的外部安全通道，闸掉会让 FAULT / ESTOP 进去就出不来（只剩断电复位）
-#ifndef CFG_HOST_CAN_ENABLED
-#define CFG_HOST_CAN_ENABLED	(1)		//是否启用上位机 CAN 指令层（速度 + 机构 + 使能/启动/停止段）
-#endif
-
 /*---- 地址分配（ZDT 帧：ExtId[28:8] = 地址，ExtId[7:0] = 包序号）----*/
-//0x01~0x04 四轮 / 0x05 升降轴 / 0x06 夹持机构回报 / 0xFE 本机；0x00 是 ZDT 广播地址，禁止占用
-#define CHASSIS_ADDR_HOST			(0xFEu)		//本机（上位机）地址
+//0x01~0x04 四轮 / 0x05 升降轴；0x00 是 ZDT 广播地址，禁止占用
 #define CHASSIS_ADDR_MOTOR_BASE		(0x01u)	//四轮驱动器起始地址（0x01~0x04）
 #define CHASSIS_MOTOR_NUM			(4u)	//底盘车轮数量
 #define CHASSIS_ADDR_LIFT			(0x05u)	//升降轴驱动器地址
-#define CHASSIS_ADDR_GRIP			(0x06u)	//夹持机构状态回报地址（F4 → 上位机，单向）
+#define CHASSIS_ADDR_GRIP			(0x06u)	//夹持机构状态回报地址（CAN 侧，纯 ZDT 总线不受链路影响）
+#define CHASSIS_ADDR_HOST			(0xFEu)	//本机地址：链路 SYS 帧转投内部消息分派用
 
 /*---- 消息码分段：段基址 = 码 & CHASSIS_SEG_MASK ----*/
-//0x00 系统 / 0x10 底盘 / 0x20 升降轴 / 0x30 夹持机构（舵机）；0x40 任务 / 0x50 视觉（后两段规划中）
+//0x00 系统 / 0x20 升降轴 / 0x30 夹持机构（舵机）；0x10 底盘与 0x40 任务层已撤（速度走 NAV 帧、统计走 UI 帧）
 #define CHASSIS_SEG_SYS			(0x00u)		//0x00~0x0F：系统（使能/启动/急停）
-#define CHASSIS_SEG_DRIVE		(0x10u)		//0x10~0x1F：底盘（速度指令）
 #define CHASSIS_SEG_LIFT		(0x20u)		//0x20~0x2F：升降轴
 #define CHASSIS_SEG_SERVO		(0x30u)		//0x30~0x3F：夹持机构（舵机）
-#define CHASSIS_SEG_NAV			(0x40u)		//0x40~0x4F：任务层（规划中）
-#define CHASSIS_SEG_VISION		(0x50u)		//0x50~0x5F：视觉（规划中）
 #define CHASSIS_SEG_MASK		(0xF0u)		//段掩码：段基址 = 码 & MASK
 
 /*---- 消息码：Data[0] = 消息码，Data[1..] = 参数；各段属主登记在 s_routeTable[] ----*/
@@ -42,7 +30,6 @@ typedef enum {
 	CMD_STOP		= 0x04,		//参数无：RUNNING → BRAKING
 	CMD_ESTOP		= 0x05,		//参数无：任意  → ESTOP（最高优先）
 	CMD_CLEAR_FAULT	= 0x06,		//参数无：FAULT/ESTOP → READY/IDLE
-	CMD_SET_VEL		= 0x10,		//参数：vx(int16) vy(int16) w(int16) 大端，共 6 字节
 
 	/*---- 升降轴指令（0x20~0x2F）：只影响升降轴，不触发底盘状态机迁移 ----*/
 	//除 CMD_LIFT_STOP / CMD_LIFT_CLEARF 外，仅在 READY / RUNNING 下生效
@@ -72,6 +59,7 @@ typedef enum {
 	CMD_GRIP_UNLOAD	= 0x38,		//参数：Data[1] = 槽位 1~3；从物料盘取料放到车外
 	CMD_GRIP_RELOAD	= 0x39,		//参数：Data[1] = 槽位 1~3；车外取料装回物料盘
 	CMD_GRIP_STACK	= 0x3A,		//参数：Data[1] = 槽位 1~3；码垛卸载（放置高度抬一个料高）
+	CMD_GRIP_RESET	= 0x3B,		//参数无：装载计数清零 + 物料盘归槽位一（每轮装载段入口用）
 } ChassisCmd_t;
 
 /*---- 消息处理器（按段注册到 contract.c 的 s_routeTable[]）----*/
@@ -132,6 +120,7 @@ extern __IO Chassis_t chassis;
 void contract_Init(void);			//创建事件队列；须在创建任务之前调用
 
 void contract_HandleFrame(const CAN_Frame_t *f);	//按地址分流：0xFE 消息 / 0x01~0x04 四轮反馈 / 0x05 升降反馈
+bool contract_SysCmd(ChassisCmd_t cmd, const CAN_Frame_t *f);	//系统段消息（0x00~0x0F）：转投状态机事件
 
 void contract_PostEvent(ChassisEvent_t ev, uint32_t param);	//投递状态机事件（非阻塞，队列满丢弃）
 

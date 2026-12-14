@@ -3,10 +3,8 @@
 #include "contract.h"
 #include "servo.h"
 #include "input.h"
-#include "vision.h"
 #include "screen.h"
 #include "oled.h"
-#include "nav.h"
 #include "bmi088.h"
 #include "imu_filter.h"
 #include "dbg_uart.h"
@@ -86,14 +84,12 @@ static void ALL_Init(void)
 {
 	board_init();                          // 硬件初始化（NVIC、时钟、GPIO、CAN）
 	servo_Init();                          // 三路舵机 PWM（TIM3 CH1~CH3）
-	input_Init();                          // 三条串口（USART1 / USART3 / USART2）+ 摁键 GPIO
+	input_Init();                          // 两路串口（USART1 板间链路 / USART2 串口屏）+ 摁键 GPIO
 	dbg_uart_Init();                       // UART4 无线调试通道（DBG_UART=0 时为空宏）
-	vision_Init();                         // 视觉 1 / 2 帧槽位归零（须在 input_Init 之后）
 	screen_Init();                         // 串口屏上报槽位归零（USART2 硬件在 input_Init）
 	oled_Init();                           // OLED 状态屏（软件 I2C）
 	bmi088_Init();                         // BMI088 六轴 IMU（软 SPI，返回 false = 自检失败）
 	imu_filter_Init();                     // IMU 滤波状态复位（不依赖调度器，首次 Step 建 tick 基准）
-	nav_Init();                            // 编排层：装载默认地图，不自动启动
 	configASSERT(can_RtosInit() == true);  // CAN 接收队列与发送互斥锁
 	contract_Init();                       // 状态机事件队列
 	App_TaskCreate();                      // 按任务表创建所有任务

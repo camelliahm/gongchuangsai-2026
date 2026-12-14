@@ -1,10 +1,10 @@
 #include "contract.h"
 #include "chassis_drive.h"
 #include "auxiliary.h"
-#include "nav.h"
-#include "avoid.h"
+#include "lift_axis.h"
+#include "grip_seq.h"
 #include "input.h"
-#include "vision.h"
+#include "link.h"
 #include "screen.h"
 #include "imu_filter.h"
 #include "can.h"
@@ -13,6 +13,8 @@
 #include "task.h"
 #include "queue.h"
 #include "oled.h"
+
+#include <string.h>
 
 //底盘应用层：状态机 + 系统级调度（不含控制算法）
 
@@ -40,6 +42,29 @@ typedef struct {
 } ChassisEvtMsg_t;
 
 static QueueHandle_t s_evtQueue = NULL;	//状态机事件队列句柄
+
+//任务统计缓存：由链路 UI 帧下发后暂存，本侧只负责上屏
+static struct {
+	uint8_t okGet;		//成功抓取次数
+	uint8_t okPut;		//成功放置次数
+	uint8_t errGet;		//抓取失败次数
+	uint8_t errPut;		//放置失败次数
+} s_stat = {0u, 0u, 0u, 0u};
+
+static volatile uint8_t s_statPend = 0u;	//1 = 有新统计待上屏（控制环置位，STATE 任务消费）
+
+//赛制固定：满载 12 抓 12 放，屏上按此显示进度
+#define CHASSIS_STAT_GET_TOTAL	(12u)	//抓取满分
+#define CHASSIS_STAT_PUT_TOTAL	(12u)	//放置满分
+
+//任务码缓存：由链路 UI 帧下发（二维码解析在 LCB），本侧只负责上屏
+static struct {
+	char    code[LINK_TASK_CODE_MAX];	//ASCII 原文，末尾补 '\0'
+	uint8_t len;						//有效字符数，0 = 尚未收到
+	uint8_t fresh;						//1 = 有新任务码待上屏
+} s_task;
+
+static uint8_t s_dock = 1u;	//当前选定的启停区（1/2，PE3 切换，随上行状态报给 LCB）
 
 /*---- 状态迁移表（EV_ESTOP 全局，在查表之前单独处理）----*/
 typedef struct {
@@ -101,8 +126,8 @@ static void contract_OnEnter(ChassisState_t s)
 		break;
 
 	case CHS_RUNNING:
+		//纯执行层：目标速度由 LCB 经链路 NAV 帧写入，本侧不做任务编排
 		chassis.vx = 0; chassis.vy = 0; chassis.w = 0;
-		nav_Start();	//从第 0 段重跑；实际装载由控制环在 nav_Step() 里完成
 		break;
 
 	case CHS_BRAKING:
@@ -165,80 +190,23 @@ static void contract_Step(ChassisEvent_t ev, uint32_t param)
 /**
  * @brief  系统段消息（0x00~0x0F）：转投状态机事件
  * @retval true-已受理 false-段内无属主（计入 evtIgnored）
- * @note   只投请求，能否迁移由状态机查表决定（闸门在 s_transTable）
- * @note   上位机指令（使能/启动/停止）受 CFG_HOST_CAN_ENABLED 闸，=0 时不参与编译；
- *         但急停 CMD_ESTOP 与解除故障 CMD_CLEAR_FAULT 常开——它们是唯一的外部安全
- *         通道，闸掉会让 FAULT / ESTOP 进去就出不来（只剩断电复位）
+ * @note   板间链路 SYS 帧经伪帧 ExtId=0xFE 进入本函数（见 contract_LinkDrain）
  * @author camelliahm
  */
-static bool contract_SysCmd(ChassisCmd_t cmd, const CAN_Frame_t *f)
+bool contract_SysCmd(ChassisCmd_t cmd, const CAN_Frame_t *f)
 {
 	(void)f;
 
-	//急停 / 解除故障：安全通道，不受上位机开关约束，常开
 	switch (cmd)
 	{
+	case CMD_ENABLE:      contract_PostEvent(EV_ENABLE, 0);      return true;
+	case CMD_DISABLE:     contract_PostEvent(EV_DISABLE, 0);     return true;
+	case CMD_START:       contract_PostEvent(EV_START, 0);       return true;
+	case CMD_STOP:        contract_PostEvent(EV_STOP, 0);        return true;
 	case CMD_ESTOP:       contract_PostEvent(EV_ESTOP, 0);       return true;
 	case CMD_CLEAR_FAULT: contract_PostEvent(EV_CLEAR_FAULT, 0); return true;
-	default:                                                    break;
+	default:                                                     return false;
 	}
-
-	//使能 / 启动 / 停止：上位机指令，无上位机时不参与编译
-#if CFG_HOST_CAN_ENABLED
-	switch (cmd)
-	{
-	case CMD_ENABLE:  contract_PostEvent(EV_ENABLE, 0);  return true;
-	case CMD_DISABLE: contract_PostEvent(EV_DISABLE, 0); return true;
-	case CMD_START:   contract_PostEvent(EV_START, 0);   return true;
-	case CMD_STOP:    contract_PostEvent(EV_STOP, 0);    return true;
-	default:                                              return false;
-	}
-#else
-	return false;		//无上位机：使能/启动/停止段无属主
-#endif
-}
-
-/**
- * @brief  底盘段消息（0x10~0x1F）：速度指令
- * @retval true-已受理 false-段内无属主（计入 evtIgnored）
- * @note   解析前先校验 DLC；速度只在 RUNNING 下写入黑板，其余状态一律忽略
- * @author camelliahm
- */
-static bool contract_DriveCmd(ChassisCmd_t cmd, const CAN_Frame_t *f)
-{
-#if CFG_HOST_CAN_ENABLED
-	int16_t vx;
-	int16_t vy;
-	int16_t w;
-
-	if (cmd != CMD_SET_VEL)
-	{
-		return false;
-	}
-
-	//参数 6 字节 + 消息码 = DLC 至少 7
-	if (f->DLC >= 7)
-	{
-		vx = (int16_t)(((uint16_t)f->Data[1] << 8) | (uint16_t)f->Data[2]);
-		vy = (int16_t)(((uint16_t)f->Data[3] << 8) | (uint16_t)f->Data[4]);
-		w  = (int16_t)(((uint16_t)f->Data[5] << 8) | (uint16_t)f->Data[6]);
-
-		//速度指令只在 RUNNING 下生效，其他状态一律忽略
-		if (chassis.state == CHS_RUNNING)
-		{
-			chassis.vx = vx;
-			chassis.vy = vy;
-			chassis.w  = w;
-		}
-	}
-
-	return true;
-#else
-	(void)cmd;
-	(void)f;
-
-	return false;		//无上位机：底盘段无属主，速度只由 nav 产生
-#endif
 }
 
 /*---- 消息路由表：按"码 & mask"查表派发；新增模块加一行 ----*/
@@ -250,7 +218,6 @@ typedef struct {
 
 static const ChassisRoute_t s_routeTable[] = {
 	{ CHASSIS_SEG_SYS,   CHASSIS_SEG_MASK, contract_SysCmd   },	//0x00~0x0F 系统
-	{ CHASSIS_SEG_DRIVE, CHASSIS_SEG_MASK, contract_DriveCmd },	//0x10~0x1F 底盘
 	{ CHASSIS_SEG_LIFT,  CHASSIS_SEG_MASK, aux_HandleCmd    },	//0x20~0x2F 升降轴
 	{ CHASSIS_SEG_SERVO, CHASSIS_SEG_MASK, aux_HandleCmd    },	//0x30~0x3F 夹持机构（舵机）
 };
@@ -301,7 +268,6 @@ void contract_Init(void)
 
 	chassis_DriveInit();	//四轮槽位、里程计、姿态环 PID
 	aux_Init();				//升降轴槽位
-	avoid_Init();			//避障层状态
 }
 
 /**
@@ -426,17 +392,35 @@ static uint8_t contract_StrSame(const char *a, const char *b)
  */
 static void contract_UiStep(void)
 {
-	static char lastCode[VISION_TASK_CODE_MAX];	//屏上当前显示的任务码
-	char        code[VISION_TASK_CODE_MAX];		//本周期读到的任务码
-	uint8_t     n;								//任务码字符数，0 = 尚未取到
-	uint8_t     i;
+	static char     lastCode[LINK_TASK_CODE_MAX];	//屏上当前显示的任务码
+	char            code[LINK_TASK_CODE_MAX];		//本周期要显示的任务码
+	uint8_t         n;								//任务码字符数，0 = 尚未取到
+	uint8_t         i;
 
 	dbg_uart_Step();	//无线调试通道：命令解析 + 按周期发遥测（阻塞发送，故放本任务）
 
-	n = nav_GetTaskCode(code, (uint8_t)sizeof(code));
+	//纯执行层不解析二维码：任务码由链路 UI 帧下发
+	if (s_task.fresh == 0u)
+	{
+		return;
+	}
+
+	s_task.fresh = 0u;
+	n = s_task.len;
 
 	//没有任务码时不动，避免把屏上已有显示清空
-	if ((n == 0u) || (contract_StrSame(code, lastCode) != 0u))
+	if (n == 0u)
+	{
+		return;
+	}
+
+	for (i = 0u; (i < n) && (i < (uint8_t)(sizeof(code) - 1u)); i++)
+	{
+		code[i] = s_task.code[i];
+	}
+	code[i] = '\0';
+
+	if (contract_StrSame(code, lastCode) != 0u)
 	{
 		return;
 	}
@@ -458,19 +442,16 @@ static void contract_UiStep(void)
 /**
  * @brief  任务统计上屏：切到统计页并刷新抓取 / 放置（必要时失败）
  * @param  无
- * @note   只在回到启停区时调用一次；须在 nav_Reset() 之前调用，否则 NAV_DONE 已被清掉
+ * @note   统计值由上位机经链路 UI 帧下发，本侧只做显示；
+ *         满分沿用 CHASSIS_STAT_*_TOTAL（赛制固定 12/12）
  * @author camelliahm
  */
 static void contract_UiShowStat(void)
 {
-	NavStats_t st;
-
-	nav_GetStats(&st);
-
 	(void)screen_Page(SCREEN_PAGE_STAT);
-	screen_ShowGet(st.okGet, (uint8_t)NAV_STAT_GET_TOTAL);
-	screen_ShowPut(st.okPut, (uint8_t)NAV_STAT_PUT_TOTAL);
-	screen_ShowErr(st.errGet, st.errPut);
+	screen_ShowGet(s_stat.okGet, (uint8_t)CHASSIS_STAT_GET_TOTAL);
+	screen_ShowPut(s_stat.okPut, (uint8_t)CHASSIS_STAT_PUT_TOTAL);
+	screen_ShowErr(s_stat.errGet, s_stat.errPut);
 }
 
 /**
@@ -493,18 +474,146 @@ void contract_StateTask(void *pvParameters)
 			contract_Step(msg.ev, msg.param);
 		}
 
-		//任务跑完自动收尾：先把最终统计刷上屏，再断使能回 IDLE，
-		//形成"摁键启动 → 跑完回 IDLE"的闭环，车可推动摆下一轮料
-		if ((chassis.state == CHS_READY) && (nav_GetState() == NAV_DONE))
+		//任务收尾由 LCB 驱动：跑完后 LCB 下发统计页（UI 帧），本侧只负责上屏；
+		//回 IDLE 由 LCB 经 SYS 帧发 CMD_DISABLE 触发
+		//本侧不自判 NAV_DONE —— 纯执行层没有导航状态
+		if (s_statPend != 0u)
 		{
-			contract_UiShowStat();	//须在 nav_Reset() 之前：复位后 NAV_DONE 就没了
-			nav_Reset();			//先复位导航，避免下一轮摁键在 READY 期间再次触发本收尾
-			contract_PostEvent(EV_DISABLE, 0);
+			s_statPend = 0u;
+			contract_UiShowStat();	//屏指令阻塞，只在本任务做
 		}
 
 		contract_UiStep();
 		oled_Step();
 	}
+}
+
+/**
+ * @brief  消费链路下行事件：系统段投状态机事件，UI 帧更新任务码与统计
+ * @note   导航帧不进事件队列，直接放在 link 的 NAV 槽位；动作码一次性有效，
+ *         与上一拍相同则不重复触发（LCB 触发后必须归 0）
+ * @author camelliahm
+ */
+static void contract_LinkDrain(void)
+{
+	LinkEvt_t   evt;							//一条下行事件
+	CAN_Frame_t f;								//转投给现有分派用的帧壳
+	const LinkNav_t *nav;						//最新导航数据
+	static uint8_t  lastAct = 0u;				//上一拍的动作码（去重用）
+
+	while (link_TakeEvt(&evt) != 0u)
+	{
+		switch (evt.type)
+		{
+		case LINK_T_SYS:
+			if (evt.len >= 1u)
+			{
+				(void)memset(&f, 0, sizeof(f));
+				f.ExtId   = (uint32_t)CHASSIS_ADDR_HOST << 8;
+				f.DLC     = 1u;
+				f.Data[0] = evt.data[0];
+				contract_HandleFrame(&f);
+			}
+			break;
+
+		case LINK_T_UI:
+			/* [0]=任务码长度(0~16) [1..n]=ASCII 原文 [n+1..n+4]=四项统计 [n+5]=目标页 */
+			if ((evt.len >= 6u) && (evt.data[0] <= LINK_TASK_CODE_MAX) &&
+				((uint8_t)(evt.data[0] + 6u) == evt.len))
+			{
+				uint8_t n = evt.data[0];
+				uint8_t i;
+
+				for (i = 0u; i < n; i++)
+				{
+					s_task.code[i] = (char)evt.data[1u + i];
+				}
+				s_task.code[n] = '\0';
+				s_task.len     = n;
+
+				s_stat.okGet  = evt.data[1u + n];
+				s_stat.okPut  = evt.data[2u + n];
+				s_stat.errGet = evt.data[3u + n];
+				s_stat.errPut = evt.data[4u + n];
+
+				//目标页：0 = 任务码页，1 = 统计页；两页互斥，只刷被指定的那一页
+				if (evt.data[1u + n + 4u] != 0u)
+				{
+					s_statPend   = 1u;
+					s_task.fresh = 0u;
+				}
+				else
+				{
+					s_task.fresh = 1u;
+					s_statPend   = 0u;
+				}
+			}
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	nav = link_Nav();
+
+	//动作码：只在变化时触发一次，避免同一动作被反复重发
+	if ((nav != NULL) && (nav->act != 0u) && (nav->act != lastAct))
+	{
+		(void)memset(&f, 0, sizeof(f));
+		f.ExtId   = (uint32_t)CHASSIS_ADDR_HOST << 8;
+		f.DLC     = 2u;
+		f.Data[0] = nav->act;
+		f.Data[1] = nav->arg;
+		(void)aux_HandleCmd((ChassisCmd_t)nav->act, &f);
+	}
+
+	lastAct = (nav != NULL) ? nav->act : 0u;
+
+	//速度：只在 RUNNING 下写入黑板，其余状态由状态机归零
+	if ((nav != NULL) && (chassis.state == CHS_RUNNING))
+	{
+		chassis.vx = nav->vx;
+		chassis.vy = nav->vy;
+		chassis.w  = nav->w;
+	}
+}
+
+/**
+ * @brief  按节拍上行一组状态：状态机 + 里程计 + 机构反馈 + 启停区
+ * @note   阻塞发送约 0.5 ms @460800；只在控制环里按 LINK_STAT_PERIOD_MS 触发
+ * @author camelliahm
+ */
+static void contract_LinkReport(void)
+{
+	static uint32_t s_statTick = 0u;	//上次上行时刻
+	static uint16_t s_statSeq  = 0u;	//上行帧序号
+	uint32_t   now = xTaskGetTickCount();
+	LinkStat_t st;
+
+	if ((now - s_statTick) < pdMS_TO_TICKS(LINK_STAT_PERIOD_MS))
+	{
+		return;
+	}
+
+	s_statTick = now;
+
+	(void)memset(&st, 0, sizeof(st));
+	st.state     = (uint8_t)chassis.state;
+	st.dock      = s_dock;
+	st.liftHomed = lift.homed;
+	st.liftReady = (lift.moving == 0u) ? 1u : 0u;
+	st.gripPhase = grip.phase;
+	st.gripBusy  = (grip.busy != 0u) ? 1u : 0u;
+	st.gripFault = (grip.fault != 0u) ? 1u : 0u;
+	st.gripLoad  = grip.loadCount;
+	st.odomX     = (int16_t)chassisDrive.odomX;
+	st.odomY     = (int16_t)chassisDrive.odomY;
+	st.yaw       = (int16_t)(chassisDrive.odomYawCont * 10.0f);
+	st.liftPos   = lift.pos;
+	st.seq       = s_statSeq++;
+
+	(void)link_SendStat(&st);
 }
 
 /**
@@ -518,36 +627,40 @@ void contract_ControlStep(void)
 	//1. 各模块周期处理。输入汇聚层负责摁键自启动
 	chassis_DriveWatchdog();	//看门狗可能投递 EV_FAULT；
 	aux_Step();
-	input_Step();  //（按下延时 3 s 后投 EV_ENABLE + EV_START），并刷新三条串口的在线标志
+	input_Step();  //（按下延时 3 s 后投 EV_ENABLE + EV_START），并刷新两路串口的在线标志
 	aux_ManualStep();  //手动调参：消费 input 的手动意图，转调升降轴/夹持机构（IDLE/READY 下受理）
 
-	/* 启停区切换：PE3 非手动短按产生一次事件，转给导航层（现场抽签结果，须在启动前设定） */
+	/* 启停区切换：PE3 非手动短按产生一次事件，暂存在本侧，随上行状态帧报给 LCB */
 	{
 		uint8_t dock = input_DockPop();
 
 		if (dock != 0u)
 		{
-			nav_SetStart(dock);
+			s_dock = dock;
 		}
 	}
 
-	vision1_Step();  //视觉模块 1 帧解析（物块颜色 + 对准相对距离）
-	vision_Step();  //视觉模块 2 帧解析（二维码任务码 / 避障列表）
+	/* 板间链路：先收（导航 / 系统 / 显示帧），再按节拍回上行状态。
+	 * 航向融合在本侧（BMI088 + 四轮编码器），LCB 不接陀螺仪，里程计只能由本侧算出后上行 */
+	link_Step();
+	contract_LinkDrain();   //导航 → 速度与动作码；系统段 → 状态机事件；UI → 任务码与统计
+	contract_LinkReport();  //按 LINK_STAT_PERIOD_MS 上行一组状态
+
 	screen_Step();  //串口屏上报帧解析（USART2；只收不阻塞，发送在 STATE 任务里）
 	imu_filter_Step();  //BMI088 姿态实时更新（读陀螺仪/加速度计 → 低通+互补滤波）
 
 	//2. 停车过程的停稳判断（可能投递 EV_ARRIVED）
 	chassis_CheckBraking();
 
-	/* 3. 避障：必须在 nav_Step() 之前 —— 导航的障碍记忆要用当拍新帧换算世界坐标，
-	 *    放在 nav_Step() 后面会永远读到上一拍，新鲜帧判据失效 */
-	avoid_Step();
+	/* 3. 链路失效兜底：RUNNING 下收不到导航数据就零速进故障，
+	 *    否则会拿着最后一帧速度继续跑（串口没有 CAN 那样的硬件确认） */
+	if ((chassis.state == CHS_RUNNING) && (link_Fresh() == 0u))
+	{
+		chassis.vx = 0; chassis.vy = 0; chassis.w = 0;
+		contract_PostEvent(EV_FAULT, 0);
+	}
 
-	/* 4. 编排层推进：内部自判状态，离开 RUNNING 即中止并交还控制权。
-	 *    放在闸门之前是必须的 —— 它的归位逻辑靠"每周期都被调用"才能生效 */
-	nav_Step();
-
-	//5. 按状态驱动底盘
+	//4. 按状态驱动底盘：目标速度由 LCB 经链路 NAV 帧写入 chassis.vx/vy/w
 	if (chassis.state == CHS_RUNNING)
 	{
 		chassis_DriveStep();	//里程计 → 逆运动学 → 姿态环 → 下发四轮

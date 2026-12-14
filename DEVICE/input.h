@@ -3,20 +3,19 @@
 
 #include "contract.h"
 
-/* 输入汇聚层：三条串口的硬件配置、DMA 与字节管道 + 摁键（板内自举） */
+/* 输入汇聚层：串口的硬件配置、DMA 与字节管道 + 摁键（板内自举） */
 
-/* USART1：PA9(TX)/PA10(RX)，APB2，DMA2 Stream5 Ch4 —— 视觉模块 1（物块颜色 + 对准相对距离）
- * USART3：PB10(TX)/PB11(RX)，APB1，DMA1 Stream3 Ch4 —— 视觉模块 2（障碍物 + 任务号）
+/* USART1：PA9(TX)/PA10(RX)，APB2，DMA2 Stream5 Ch4 —— 板间链路（LCB 上位机）
  * USART2：PA2(TX)/PA3(RX)，APB1，DMA1 Stream5 Ch4 —— 串口屏（TJC 协议）
  * ⚠ 不用 USART6：它的 PC6/PC7 与舵机 PWM 是同一对引脚 */
 typedef enum {
-	INPUT_VISION1 = 0,	//USART1 → 视觉模块 1
-	INPUT_VISION2,		//USART3 → 视觉模块 2
+	INPUT_LINK = 0,		//USART1 → 板间链路（LCB）
 	INPUT_SCREEN,		//USART2 → 串口屏（TJC）
 	INPUT_NUM			//通道数量
 } InputCh_t;
 
-#define INPUT_BAUD			(115200u)	//三通道同波特率；串口屏若需单独取值再拆成数组
+#define INPUT_BAUD_LINK		(460800u)	//板间链路波特率；与 LCB 侧必须一致
+#define INPUT_BAUD_SCREEN	(115200u)	//串口屏波特率
 #define INPUT_RX_BUF		(256u)		//每通道 DMA 接收缓冲字节数
 #define INPUT_RING_SIZE		(512u)		//每通道环形缓冲字节数（2 的幂）
 #define INPUT_TIMEOUT_MS	(500u)		//超过此时长未收到字节判离线
@@ -30,7 +29,7 @@ typedef struct {
 	uint16_t lockCnt;			//环形缓冲满导致的丢弃字节数
 } InputSlot_t;
 
-//初始化三条串口（时钟/GPIO/DMA/NVIC）并复位通道状态；返回后接收立即开始
+//初始化两路串口（时钟/GPIO/DMA/NVIC）并复位通道状态；返回后接收立即开始
 void input_Init(void);
 
 //周期处理：刷新通道状态 + 摁键扫描（含自启动倒计时）；由 contract_ControlStep() 每周期调用

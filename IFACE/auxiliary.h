@@ -13,7 +13,7 @@
 //初始化（在 contract_Init() 中调用）
 void aux_Init(void);
 
-//指令分发：是本模块指令则处理并返回 true（受 CFG_HOST_CAN_ENABLED 控制）
+//指令分发：是本模块指令则处理并返回 true
 bool aux_HandleCmd(ChassisCmd_t cmd, const CAN_Frame_t *f);
 
 //解析升降轴反馈帧（地址 0x05）

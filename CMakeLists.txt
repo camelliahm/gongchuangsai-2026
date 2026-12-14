@@ -42,6 +42,7 @@ set(BSP_SOURCES
 
 set(CONTRACT_SOURCES
     "${PROJ_ROOT}/CONTRACT/contract.c"
+    "${PROJ_ROOT}/CONTRACT/link.c"
     "${PROJ_ROOT}/CONTRACT/PID_Mod.c"
     "${PROJ_ROOT}/CONTRACT/oled.c"
 )
@@ -52,18 +53,12 @@ set(DEVICE_SOURCES
     "${PROJ_ROOT}/DEVICE/grip_seq.c"
     "${PROJ_ROOT}/DEVICE/servo.c"
     "${PROJ_ROOT}/DEVICE/input.c"
-    "${PROJ_ROOT}/DEVICE/vision.c"
     "${PROJ_ROOT}/DEVICE/bmi088.c"
     "${PROJ_ROOT}/DEVICE/imu_filter.c"
 )
 
+# 纯执行层：导航与避障整体移到上位机（LINUX_HOST），F4 不再编译 APP_LOG
 set(APPLOG_SOURCES
-    "${PROJ_ROOT}/APP_LOG/nav.c"
-    "${PROJ_ROOT}/APP_LOG/nav_seg.c"
-    "${PROJ_ROOT}/APP_LOG/nav_align.c"
-    "${PROJ_ROOT}/APP_LOG/nav_util.c"
-    "${PROJ_ROOT}/APP_LOG/nav_path.c"
-    "${PROJ_ROOT}/APP_LOG/avoid.c"
 )
 
 set(IFACE_SOURCES
@@ -135,7 +130,6 @@ add_executable(${PROJECT_NAME}
 target_include_directories(${PROJECT_NAME} PRIVATE
     "${PROJ_ROOT}/CONTRACT"
     "${PROJ_ROOT}/DEVICE"
-    "${PROJ_ROOT}/APP_LOG"
     "${PROJ_ROOT}/IFACE"
     "${PROJ_ROOT}/APP"
     "${PROJ_ROOT}/BSP"

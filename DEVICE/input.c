@@ -3,10 +3,11 @@
 #include "task.h"
 
 /*---- 通道硬件资源 ------------------------------------------------*/
-static USART_TypeDef *const       s_usart[INPUT_NUM]  = { USART1,       USART3,       USART2       };	//各通道串口
-static DMA_Stream_TypeDef *const  s_stream[INPUT_NUM] = { DMA2_Stream5, DMA1_Stream3, DMA1_Stream5 };	//各通道 DMA 流
-static const uint32_t             s_chan[INPUT_NUM]   = { DMA_Channel_4, DMA_Channel_4, DMA_Channel_4 };	//各通道 DMA 请求
-static const IRQn_Type            s_irqn[INPUT_NUM]   = { USART1_IRQn,   USART3_IRQn,   USART2_IRQn  };	//各通道中断号
+static USART_TypeDef *const       s_usart[INPUT_NUM]  = { USART1,       USART2       };	//各通道串口
+static DMA_Stream_TypeDef *const  s_stream[INPUT_NUM] = { DMA2_Stream5, DMA1_Stream5 };	//各通道 DMA 流
+static const uint32_t             s_chan[INPUT_NUM]   = { DMA_Channel_4, DMA_Channel_4 };	//各通道 DMA 请求
+static const IRQn_Type            s_irqn[INPUT_NUM]   = { USART1_IRQn,   USART2_IRQn  };	//各通道中断号
+static const uint32_t             s_baud[INPUT_NUM]   = { INPUT_BAUD_LINK, INPUT_BAUD_SCREEN };	//各通道波特率
 
 #define INPUT_RING_MASK		(INPUT_RING_SIZE - 1u)	//环形缓冲下标掩码；INPUT_RING_SIZE 必须是 2 的幂
 
@@ -69,7 +70,7 @@ static void input_OnIdle(InputCh_t ch)
 }
 
 /**
- * @brief  USART1 中断（视觉模块 1）
+ * @brief  USART1 中断（板间链路）
  * @note   只认 IDLE；清标志要求"先读 SR 再读 DR"，故先 GetITStatus 再 ReceiveData
  * @author camelliahm
  */
@@ -78,20 +79,7 @@ void USART1_IRQHandler(void)
 	if (USART_GetITStatus(USART1, USART_IT_IDLE) != RESET)
 	{
 		(void)USART_ReceiveData(USART1);
-		input_OnIdle(INPUT_VISION1);
-	}
-}
-
-/**
- * @brief  USART3 中断（视觉模块 2）
- * @author camelliahm
- */
-void USART3_IRQHandler(void)
-{
-	if (USART_GetITStatus(USART3, USART_IT_IDLE) != RESET)
-	{
-		(void)USART_ReceiveData(USART3);
-		input_OnIdle(INPUT_VISION2);
+		input_OnIdle(INPUT_LINK);
 	}
 }
 
@@ -422,8 +410,8 @@ static void input_ManualKeyStep(void)
 
 /**
  * @brief  输入汇聚层初始化
- * @note   三条串口分别占 PA9/PA10、PB10/PB11、PA2/PA3；接收走 DMA + IDLE，无接收中断风暴。
- *         本函数不做任何帧解析：返回后三条通道只把到达字节搬进环形缓冲。
+ * @note   两条串口分别占 PA9/PA10（板间链路）与 PA2/PA3（串口屏）；接收走 DMA + IDLE，无接收中断风暴。
+ *         本函数不做任何帧解析：返回后通道只把到达字节搬进环形缓冲。
  *         摁键只配成输入，不占中断，由控制环轮询消抖
  * @author camelliahm
  */
@@ -435,10 +423,9 @@ void input_Init(void)
 	NVIC_InitTypeDef n;
 	uint8_t i;
 
-	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOB |
-						   RCC_AHB1Periph_DMA1 | RCC_AHB1Periph_DMA2, ENABLE);
+	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_DMA1 | RCC_AHB1Periph_DMA2, ENABLE);
 	RCC_APB2PeriphClockCmd(RCC_APB2Periph_USART1, ENABLE);
-	RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2 | RCC_APB1Periph_USART3, ENABLE);
+	RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2, ENABLE);
 
 	//PA2/PA3 → USART2，PA9/PA10 → USART1
 	g.GPIO_Pin   = GPIO_Pin_2 | GPIO_Pin_3 | GPIO_Pin_9 | GPIO_Pin_10;
@@ -448,21 +435,15 @@ void input_Init(void)
 	g.GPIO_Speed = GPIO_Speed_50MHz;
 	GPIO_Init(GPIOA, &g);
 
-	//PB10/PB11 → USART3
-	g.GPIO_Pin   = GPIO_Pin_10 | GPIO_Pin_11;
-	GPIO_Init(GPIOB, &g);
-
 	GPIO_PinAFConfig(GPIOA, GPIO_PinSource2,  GPIO_AF_USART2);
 	GPIO_PinAFConfig(GPIOA, GPIO_PinSource3,  GPIO_AF_USART2);
 	GPIO_PinAFConfig(GPIOA, GPIO_PinSource9,  GPIO_AF_USART1);
 	GPIO_PinAFConfig(GPIOA, GPIO_PinSource10, GPIO_AF_USART1);
-	GPIO_PinAFConfig(GPIOB, GPIO_PinSource10, GPIO_AF_USART3);
-	GPIO_PinAFConfig(GPIOB, GPIO_PinSource11, GPIO_AF_USART3);
 
 	for (i = 0u; i < INPUT_NUM; i++)
 	{
-		//串口：8N1，收发均配（当前只用于收，留 TX 便于回包）
-		u.USART_BaudRate            = INPUT_BAUD;		u.USART_WordLength          = USART_WordLength_8b;
+		//串口：8N1，收发均配（链路要回上行状态，屏要下指令）
+		u.USART_BaudRate            = s_baud[i];		u.USART_WordLength          = USART_WordLength_8b;
 		u.USART_StopBits            = USART_StopBits_1;
 		u.USART_Parity              = USART_Parity_No;
 		u.USART_HardwareFlowControl = USART_HardwareFlowControl_None;
@@ -530,9 +511,9 @@ void input_Init(void)
 }
 
 /**
- * @brief  周期处理：刷新三条通道的在线标志与丢弃计数，并扫描摁键
+ * @brief  周期处理：刷新各通道的在线标志与丢弃计数，并扫描摁键
  * @note   本模块不做解析：字节只停在环形缓冲里、由各协议模块取用，无人取用时 lockCnt 会持续增长。
- *         串口屏通道由 screen_Step() 消费，视觉两条通道由 vision1_Step() / vision_Step() 消费。
+ *         链路通道由 link_Step() 消费，串口屏通道由 screen_Step() 消费。
  *         必须每周期调用 —— 摁键的消抖与自启动倒计时都按调用次数/时刻推进
  * @author camelliahm
  */

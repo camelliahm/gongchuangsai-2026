@@ -9,7 +9,6 @@
             "includePath": [
                 "${workspaceFolder}/CONTRACT",
                 "${workspaceFolder}/DEVICE",
-                "${workspaceFolder}/APP_LOG",
                 "${workspaceFolder}/IFACE",
                 "${workspaceFolder}/APP",
                 "${workspaceFolder}/BSP",

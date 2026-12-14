@@ -3,7 +3,7 @@
 #if DBG_UART
 
 #include "contract.h"
-#include "nav.h"
+#include "link.h"
 #include "chassis_drive.h"
 #include "imu_filter.h"
 #include "FreeRTOS.h"
@@ -205,6 +205,28 @@ static void dbg_Ack(const char *cmd, uint8_t ok)
 }
 
 /**
+ * @brief  取链路导航数据；未收到过 NAV 帧时返回全 0
+ * @note   坐标 / 航向 / 段号由 LCB 计算后下发；障碍与段类型在 LCB 内部消化，
+ *         不外发，故遥测里恒为 0（保留列位，避免上位机解析表改动）
+ * @author camelliahm
+ */
+static LinkNav_t dbg_NavCopy(void)
+{
+	LinkNav_t c;
+	const LinkNav_t *n = link_Nav();
+
+	c.x = 0; c.y = 0; c.yaw = 0; c.vx = 0; c.vy = 0; c.w = 0;
+	c.seg = 0u; c.act = 0u; c.arg = 0u; c.seq = 0u;
+
+	if (n != NULL)
+	{
+		c = *n;
+	}
+
+	return c;
+}
+
+/**
  * @brief  发一帧 VOFA 文本遥测
  * @note   位置取车心场地坐标；yaw 为车头相对场地的航向（0.1 度）
  * @author camelliahm
@@ -217,8 +239,10 @@ static void dbg_SendText(void)
 	uint8_t  cs = 0u;
 	int16_t  x  = 0;
 	int16_t  y  = 0;
+	LinkNav_t nav = dbg_NavCopy();	//坐标 / 航向 / 段号取自链路（算在 LCB，本侧只回显）
 
-	nav_GetWorldPos(&x, &y);
+	x = nav.x;
+	y = nav.y;
 
 	n = dbg_PutStr(b, n, "$T,");
 	n = dbg_PutInt(b, n, (int32_t)s_seq);
@@ -227,19 +251,19 @@ static void dbg_SendText(void)
 	n = dbg_PutStr(b, n, ",");
 	n = dbg_PutInt(b, n, (int32_t)chassis.state);
 	n = dbg_PutStr(b, n, ",");
-	n = dbg_PutInt(b, n, (int32_t)nav_GetSeg());
+	n = dbg_PutInt(b, n, (int32_t)nav.seg);
 	n = dbg_PutStr(b, n, ",");
-	n = dbg_PutInt(b, n, (int32_t)nav_GetSegType());
+	n = dbg_PutInt(b, n, 0);						//段类型：LCB 内部概念，本侧不外发
 	n = dbg_PutStr(b, n, ",");
 	n = dbg_PutInt(b, n, (int32_t)x);
 	n = dbg_PutStr(b, n, ",");
 	n = dbg_PutInt(b, n, (int32_t)y);
 	n = dbg_PutStr(b, n, ",");
-	n = dbg_PutInt(b, n, (int32_t)nav_GetWorldYaw10());
+	n = dbg_PutInt(b, n, (int32_t)nav.yaw);
 	n = dbg_PutStr(b, n, ",");
-	n = dbg_PutInt(b, n, (int32_t)nav_GetBlocked());
+	n = dbg_PutInt(b, n, 0);						//堵边标志：避障在 LCB 内部，不外发
 	n = dbg_PutStr(b, n, ",");
-	n = dbg_PutInt(b, n, (int32_t)nav_GetObstNum());
+	n = dbg_PutInt(b, n, 0);						//障碍数：同上
 
 	for (i = 1u; i < n; i++)
 	{
@@ -329,7 +353,10 @@ static void dbg_SendAno(void)
 	int16_t x;
 	int16_t y;
 
-	nav_GetWorldPos(&x, &y);
+	LinkNav_t nav = dbg_NavCopy();	//坐标 / 航向 / 段号取自链路
+
+	x = nav.x;
+	y = nav.y;
 
 	//0xF1 灵活帧 1：S16 X / S16 Y（mm）—— 上位机按 2 个 int16 配置
 	n = 0u;
@@ -337,14 +364,14 @@ static void dbg_SendAno(void)
 	n = dbg_PutS16(d, n, y);
 	dbg_AnoSend(DBG_ANO_ID_PATH, d, n);
 
-	//0xF2 灵活帧 2：S16 YAW(0.1°) / STATE / SEG / TYPE / BLOCKED / OBST —— 按 6 个 int16 配置
+	//0xF2 灵活帧 2：S16 YAW(0.1°) / STATE / SEG / TYPE / BLOCKED / OBST —— 后三项恒 0
 	n = 0u;
-	n = dbg_PutS16(d, n, nav_GetWorldYaw10());
+	n = dbg_PutS16(d, n, nav.yaw);
 	n = dbg_PutS16(d, n, (int16_t)chassis.state);
-	n = dbg_PutS16(d, n, (int16_t)nav_GetSeg());
-	n = dbg_PutS16(d, n, (int16_t)nav_GetSegType());
-	n = dbg_PutS16(d, n, (int16_t)nav_GetBlocked());
-	n = dbg_PutS16(d, n, (int16_t)nav_GetObstNum());
+	n = dbg_PutS16(d, n, (int16_t)nav.seg);
+	n = dbg_PutS16(d, n, 0);
+	n = dbg_PutS16(d, n, 0);
+	n = dbg_PutS16(d, n, 0);
 	dbg_AnoSend(DBG_ANO_ID_STAT, d, n);
 }
 
@@ -469,7 +496,6 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 {
 	const char *cmd = &line[1];	//回包里的命令名（不含 '#'）
 	uint16_t    hz;
-	uint8_t     plan;
 	uint8_t     ok = 0u;
 
 	if ((len < 2u) || (line[0] != '#'))
@@ -500,8 +526,7 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 		break;
 
 	case 'B':
-		nav_ClearObst();
-		ok = 1u;
+		ok = 0u;		//障碍记忆在 LCB 内部，本侧无此功能
 		break;
 
 	case 'X':
@@ -510,33 +535,7 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 		break;
 
 	case 'M':
-		if ((len >= 3u) &&
-			((chassis.state == CHS_IDLE) || (chassis.state == CHS_READY)))
-		{
-			plan = (uint8_t)(line[2] - '0');
-
-			if (plan == 9u)
-			{
-				ok = (nav_LoadDefault() == true) ? 1u : 0u;
-			}
-			else if (plan == 0u)
-			{
-				ok = (nav_LoadTest((uint8_t)NAV_TEST_CHASSIS) == true) ? 1u : 0u;
-			}
-			else if (plan == 1u)
-			{
-				ok = (nav_LoadTest((uint8_t)NAV_TEST_PATH) == true) ? 1u : 0u;
-			}
-			else
-			{
-				ok = 0u;
-			}
-
-			if (ok != 0u)
-			{
-				nav_Reset();		//换表后从第一段开始，等下一次 START
-			}
-		}
+		ok = 0u;		//路径表与航段在 LCB，换表改由上位机执行
 		break;
 
 	case 'R':
