@@ -94,19 +94,26 @@ static const NavSeg_t s_defaultMap[] = {	//地图
 
 #define NAV_DEFAULT_NUM		((uint16_t)(sizeof(s_defaultMap) / sizeof(s_defaultMap[0])))	//航段数
 
-/*---- 调试测试表（NAV_TEST_PLAN = 1 时编译，供 UART4 调试通道 #M0/#M1 装订）----*/
+/*---- 调试测试表（NAV_TEST_PLAN = 1 时编译，供 UART4 调试通道 #M0/#M1/#M5 装订）----*/
 #if NAV_TEST_PLAN
 /* 底盘动作表：验证里程计 / 转向 / 横移动作是否与指令同向（⚠ 麦轮参数未标定，量值仅示意） */
 static const NavSeg_t s_testChassisMap[] = {	//底盘动作表
-	{ NAV_SEG_FORWARD, 1000, 200, NAV_SEG_TIMEOUT_MS },				//前进 1000 mm
+	{ NAV_SEG_FORWARD, 1200, 300, NAV_SEG_TIMEOUT_MS },				//前进 1200 mm（两块 600 瓷砖，便于量）
 	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
-	{ NAV_SEG_TURN,    NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地左转 90°
-	{ NAV_SEG_STRAFE,  500,  150, NAV_SEG_TIMEOUT_MS },				//右移 500 mm
-	{ NAV_SEG_TURN,    -NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地右转回正
+	{ NAV_SEG_TURN,    NAV_MAP_TURN_90, 0, NAV_TURN_TIMEOUT_MS },	//原地左转 90°（相对）
+	{ NAV_SEG_STRAFE,  1200, 200, NAV_SEG_TIMEOUT_MS },				//右移 1200 mm（200 mm/s：降低打滑概率）
+	{ NAV_SEG_TURN_ABS, 0,   0, NAV_TURN_TIMEOUT_MS },				//回到导航起始航向（绝对 0°，残差不累积）
 	{ NAV_SEG_DWELL,   500,  0,   0 },								//停 0.5 s
 	{ NAV_SEG_END,     0,    0,   0 },								//终点
 };
 #define NAV_TEST_CHASSIS_NUM	((uint16_t)(sizeof(s_testChassisMap) / sizeof(s_testChassisMap[0])))	//底盘动作表段数
+
+/* 节点序列表：序列由 #N 下发，段内展开成"逐边转向 + 直行"；未下发时本段直接完成 */
+static const NavSeg_t s_nodePathMap[] = {	//节点序列表
+	{ NAV_SEG_NODEPATH, 0, 0, 0 },									//按 #N 序列走
+	{ NAV_SEG_END,      0, 0, 0 },									//终点
+};
+#define NAV_NODE_PATH_MAP_NUM	((uint16_t)(sizeof(s_nodePathMap) / sizeof(s_nodePathMap[0])))	//节点序列表段数
 
 /* 找路表：只走 HOP，验证走廊图 / 逐边转向 / 遇障退回重找 / 障碍记忆绕行 */
 static const NavSeg_t s_testPathMap[] = {	//找路表

@@ -75,7 +75,7 @@ set(DRIVERS_SOURCES
     "${PROJ_ROOT}/DRIVERS/fifo.c"
 )
 
-# 标准外设库：只收工程实际用到的 7 个外设文件
+# 标准外设库：只收工程实际用到的 8 个外设文件
 set(LIB_SOURCES
     "${PROJ_ROOT}/LIB/STM32F4xx_StdPeriph_Driver/src/misc.c"
     "${PROJ_ROOT}/LIB/STM32F4xx_StdPeriph_Driver/src/stm32f4xx_gpio.c"
@@ -84,6 +84,7 @@ set(LIB_SOURCES
     "${PROJ_ROOT}/LIB/STM32F4xx_StdPeriph_Driver/src/stm32f4xx_dma.c"
     "${PROJ_ROOT}/LIB/STM32F4xx_StdPeriph_Driver/src/stm32f4xx_tim.c"
     "${PROJ_ROOT}/LIB/STM32F4xx_StdPeriph_Driver/src/stm32f4xx_usart.c"
+    "${PROJ_ROOT}/LIB/STM32F4xx_StdPeriph_Driver/src/stm32f4xx_spi.c"
 )
 
 # FreeRTOS V11.3.0 内核 + GCC/ARM_CM4F 端口

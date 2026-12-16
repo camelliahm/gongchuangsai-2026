@@ -16,6 +16,7 @@
 #define NAV_TURN_HOLD_CNT	(NAV_TURN_HOLD_MS / NAV_CTRL_PERIOD_MS)	//转向保持判据的周期数
 #define NAV_ALIGN_HOLD_CNT	(NAV_ALIGN_HOLD_MS / NAV_CTRL_PERIOD_MS)	//对准保持判据的周期数
 #define NAV_DEG2RAD			(0.01745329252f)	//度 → 弧度
+#define NAV_START_HEADING_DEG	(180.0f)		//起点车头相对地图 +X 的航向：车头朝 −X 时为 180°
 
 #define NAV_OBST_MEM		(8u)		//障碍记忆上限（颗）
 #define NAV_OBST_DEDUP_MM	(300)		//记忆去重半径(mm)：两点间小于此值视为同一颗
@@ -117,6 +118,7 @@ void    nav_BlockKnownObst(void);		//把记忆里压在某条边上的障碍转�
 //nav_seg.c
 uint8_t nav_MotionStep(void);			//平移 / 横移段到位判据与速度给定
 uint8_t nav_HopStep(void);				//路径跳转段：逐边平移 + 段末转向
+uint8_t nav_NodePathStep(void);			//节点序列段：首拍展开成转向+直行，之后交由通用段执行
 uint8_t nav_AlignStep(void);			//对准段：单次时限 + 超时重试
 uint8_t nav_LoadStep(void);				//装载段：等色 → 对准 → 复查 → 抓取
 uint8_t nav_GripStep(uint8_t slot, uint8_t mode);	//取放段：搬一件

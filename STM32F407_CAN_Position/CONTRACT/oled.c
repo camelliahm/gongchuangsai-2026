@@ -281,57 +281,93 @@ void oled_ShowNum(uint8_t line, uint8_t col, int32_t num, uint8_t len)
 }
 
 /**
+ * @brief  写一个带符号定点小数（整数部分补前导 0）
+ * @param  val 待显示值  intLen 整数位数  decLen 小数位数
+ * @note   不用 printf 的 %f（microLIB 不带浮点格式化）；超 intLen 位按上限显示
+ * @author camelliahm
+ */
+void oled_ShowFloat(uint8_t line, uint8_t col, float val, uint8_t intLen, uint8_t decLen)
+{
+	uint32_t scale  = oled_Pow10(decLen);	//小数位对应的倍率
+	uint32_t maxInt = oled_Pow10(intLen);	//整数位上限
+	uint32_t scaled;						//放大后的定点整数
+	uint32_t ip;							//整数部分
+	uint32_t fp;							//小数部分
+	uint8_t c = col;
+
+	if (val != val) { val = 0.0f; }			//NaN 保护：滤波器异常时别把转换带进未定义值
+
+	//符号位固定占 1 列（正数留空），过零时小数点不左右跳
+	if (val < 0.0f)
+	{
+		oled_ShowChar(line, c, '-');
+		val = -val;
+	}
+	else
+	{
+		oled_ShowChar(line, c, ' ');
+	}
+	c++;
+
+	if (val > (float)(maxInt - 1u) + (float)(scale - 1u) / (float)scale)
+	{
+		val = (float)(maxInt - 1u) + (float)(scale - 1u) / (float)scale;	//钳到 999.9 这类上限
+	}
+
+	scaled = (uint32_t)(val * (float)scale + 0.5f);	//四舍五入到 decLen 位
+	ip = scaled / scale;
+	fp = scaled % scale;
+
+	oled_ShowNum(line, c, (int32_t)ip, intLen);
+	oled_ShowChar(line, (uint8_t)(c + intLen), '.');
+	oled_ShowNum(line, (uint8_t)(c + intLen + 1u), (int32_t)fp, decLen);
+}
+
+/**
  * @brief  组装整车状态页并刷新
  * @note   数据源：chassis（状态与目标速度）、chassisDrive（里程计）、
- *         chassisMotor[]（在线数）、lift（升降高度）
+ *         chassisMotor[]（在线位图）、lift（升降高度）
  * @author camelliahm
  */
 void oled_ShowStatus(void)
 {
-	char buf[8];
-	uint8_t online = 0u;
+	char buf[8];	//行内短串缓冲：四轮在线位图 4 位 + '\0'
 	uint8_t i;
-
-	for (i = 0u; i < CHASSIS_MOTOR_NUM; i++)
-	{
-		if (chassisMotor[i].online != 0u)
-		{
-			online++;
-		}
-	}
 
 	oled_Clear();
 
-	//行1：状态名 + 启停区号 + 四轮在线数
+	//行1：状态名 + 启停区号 + 四轮在线位图（第 1 位 = 0x01，如 "1101" = 0x03 掉线）
 	oled_ShowString(1u, 1u, contract_StateName(chassis.state));
 
 	buf[0] = 'D';
 	buf[1] = (char)('0' + input_DockSel());		//现场抽签选定的启停区：D1 / D2
 	buf[2] = '\0';
-	oled_ShowString(1u, 11u, buf);
+	oled_ShowString(1u, 9u, buf);
 
-	buf[0] = (char)('0' + online);
-	buf[1] = '/';
-	buf[2] = (char)('0' + CHASSIS_MOTOR_NUM);
-	buf[3] = '\0';
-	oled_ShowString(1u, 14u, buf);
+	for (i = 0u; i < CHASSIS_MOTOR_NUM; i++)
+	{
+		buf[i] = (chassisMotor[i].online != 0u) ? '1' : '0';
+	}
+	buf[CHASSIS_MOTOR_NUM] = '\0';
+	oled_ShowString(1u, 12u, buf);
 
 	//行2：目标底盘速度 vx / vy (mm/s)
 	oled_ShowString(2u, 1u, "V");
 	oled_ShowNum(2u, 2u, (int32_t)chassis.vx, 4u);
 	oled_ShowNum(2u, 9u, (int32_t)chassis.vy, 4u);
 
-	//行3：里程计位移 X / Y (mm)
-	oled_ShowString(3u, 1u, "X");
-	oled_ShowNum(3u, 2u, (int32_t)chassisDrive.odomX, 4u);
-	oled_ShowString(3u, 9u, "Y");
-	oled_ShowNum(3u, 10u, (int32_t)chassisDrive.odomY, 4u);
+	//行3：四轮逆解目标转速(RPM)，确认导航给的速度是否真的进了下发
+	oled_ShowString(3u, 1u, "W");
+	oled_ShowNum(3u, 2u, (int32_t)chassisDrive.wheelTarget[0], 3u);
+	oled_ShowNum(3u, 6u, (int32_t)chassisDrive.wheelTarget[1], 3u);
+	oled_ShowNum(3u, 10u, (int32_t)chassisDrive.wheelTarget[2], 3u);
+	oled_ShowNum(3u, 14u, (int32_t)chassisDrive.wheelTarget[3], 3u);
 
-	//行4：航向 (度) + 升降高度 (mm)
+	//行4：实际航向 A（度，±180）+ 姿态环输出 E（0.1°/s，非 0 = 修正在起作用）
 	oled_ShowString(4u, 1u, "A");
-	oled_ShowNum(4u, 2u, (int32_t)chassisDrive.odomYaw, 4u);
-	oled_ShowString(4u, 9u, "H");
-	oled_ShowNum(4u, 10u, (int32_t)lift_GetHeightMM(), 4u);
+	oled_ShowNum(4u, 2u, (int32_t)chassisDrive.odomYaw, 3u);
+	oled_ShowString(4u, 6u, "E");
+	oled_ShowNum(4u, 7u, (int32_t)chassisDrive.yawFix, 4u);
 
 	oled_Refresh();
 }
@@ -414,12 +450,11 @@ void oled_ShowManual(void)
 
 	case MANUAL_JAW:
 	{
-		static const float jawDeg[2] = { GRIP_JAW_OPEN_DEG, GRIP_JAW_CLOSE_DEG };	//夹爪两档：张开 / 夹紧
-		uint8_t cur = oled_NearestDeg(servo_GetAngle(GRIP_JAW_CH), jawDeg, 2u);		//当前最接近哪一档
-
 		oled_ShowString(1u, 1u, "JAW");
-		oled_ShowString(2u, 1u, (cur == 0u) ? "* DEC open" : "  DEC open");
-		oled_ShowString(3u, 1u, (cur == 1u) ? "* INC close" : "  INC close");
+		//四档实时角度：0 / 45 / 90 / 180，DEC/INC 键逐档切换
+		oled_ShowFloat(1u, 5u, servo_GetAngle(GRIP_JAW_CH), 3u, 1u);
+		oled_ShowString(2u, 1u, "0 45 90 180");
+		oled_ShowString(3u, 1u, "DEC<INC> 4 STEP");
 		break;
 	}
 
@@ -429,9 +464,9 @@ void oled_ShowManual(void)
 		uint8_t cur = oled_NearestDeg(grip.rotNow, rotDeg, 3u);	//当前最接近哪一档
 
 		oled_ShowString(1u, 1u, "ROT");
-		oled_ShowString(2u, 1u, (cur == 0u) ? "* 0 pick" : "  0 pick");
-		oled_ShowString(3u, 1u, (cur == 1u) ? "* 90 safe" : "  90 safe");
-		oled_ShowString(4u, 1u, (cur == 2u) ? "* 180 place" : "  180 place");
+		oled_ShowString(2u, 1u, (cur == 0u) ? "* 45 pick" : "  45 pick");
+		oled_ShowString(3u, 1u, (cur == 1u) ? "* 135 safe" : "  135 safe");
+		oled_ShowString(4u, 1u, (cur == 2u) ? "* 225 place" : "  225 place");
 		break;
 	}
 
@@ -452,6 +487,7 @@ void oled_ShowManual(void)
 	{
 		float gyr[3];
 		float euler[3];
+		float bias[3];
 		float roll;
 		float pitch;
 		float yaw;
@@ -460,6 +496,7 @@ void oled_ShowManual(void)
 
 		bmi088_GetId(&aid, &gid);	//开机自检缓存的 ID：正常 ACC=30、GYR=15
 		imu_filter_GetGyr(gyr);
+		imu_filter_GetGyrBias(bias);
 		imu_filter_GetEuler(euler);
 
 		roll  = euler[2] * 57.29578f;
@@ -478,19 +515,19 @@ void oled_ShowManual(void)
 		oled_ShowNum(1u, 4u, aid, 3u);
 		oled_ShowNum(1u, 8u, gid, 3u);
 
-		//第 2 行：roll / pitch（度）
+		//第 2 行：roll / pitch（度，1 位小数）
 		oled_ShowString(2u, 1u, "R");
-		oled_ShowNum(2u, 2u, (int32_t)roll, 5u);
-		oled_ShowString(2u, 8u, "P");
-		oled_ShowNum(2u, 9u, (int32_t)pitch, 5u);
+		oled_ShowFloat(2u, 2u, roll, 3u, 1u);
+		oled_ShowString(2u, 9u, "P");
+		oled_ShowFloat(2u, 10u, pitch, 3u, 1u);
 
-		//第 3 行：yaw（度）
+		//第 3 行：yaw（度，1 位小数）
 		oled_ShowString(3u, 1u, "Y");
-		oled_ShowNum(3u, 2u, (int32_t)yaw, 5u);
+		oled_ShowFloat(3u, 2u, yaw, 3u, 1u);
 
-		//第 4 行：GZ 角速度（0.1 °/s）
+		//第 4 行：GZ 角速度（°/s，1 位小数；已去零偏，静止应为 0.0）
 		oled_ShowString(4u, 1u, "GZ");
-		oled_ShowNum(4u, 4u, (int32_t)(gyr[2] * 572.9578f), 5u);
+		oled_ShowFloat(4u, 4u, (gyr[2] - bias[2]) * 57.29578f, 3u, 1u);
 		break;
 	}
 

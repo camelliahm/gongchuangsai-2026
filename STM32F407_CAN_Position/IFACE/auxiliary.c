@@ -1,7 +1,12 @@
 #include "auxiliary.h"
 #include "input.h"
+#include "servo.h"
 #include "FreeRTOS.h"
 #include "task.h"
+
+static const float s_jawDeg[GRIP_JAW_POS_NUM] = {	//手动夹爪四档角(°)：DEC/INC 逐档循环
+	GRIP_JAW_POS1_DEG, GRIP_JAW_POS2_DEG, GRIP_JAW_POS3_DEG, GRIP_JAW_POS4_DEG
+};
 
 /*---- 消息分发（只处理"受消息控制"的机构）----*/
 
@@ -244,6 +249,37 @@ void aux_Step(void)
 }
 
 /**
+ * @brief  找与给定角度最接近的手动档位
+ * @param  deg 当前设定角(°)，来自 servo_GetAngle()
+ * @retval 档位下标 0~GRIP_JAW_POS_NUM-1
+ * @note   只用于手动换档：角度被别处改过（如 grip_Safe）也能回到正确档位
+ * @author camelliahm
+ */
+static uint8_t aux_JawPosOf(float deg)
+{
+	uint8_t i;
+	uint8_t best = 0u;
+	float bestDiff = 1.0e9f;
+
+	for (i = 0u; i < GRIP_JAW_POS_NUM; i++)
+	{
+		float d = deg - s_jawDeg[i];
+
+		if (d < 0.0f)
+		{
+			d = -d;
+		}
+		if (d < bestDiff)
+		{
+			bestDiff = d;
+			best = i;
+		}
+	}
+
+	return best;
+}
+
+/**
  * @brief  手动调参动作分派：消费 input 的手动意图，转调升降轴/夹持机构
  * @note   只在 IDLE / READY 下受理；旋转轴 / 物料盘逐级换档，到端点只回中间档、
  *         不跨档直扫；升降轴按 KEY_MANUAL_LIFT_STEP_MM 单步相对位移（不破坏零点基准）。
@@ -303,12 +339,19 @@ void aux_ManualStep(void)
 		break;
 
 	case MANUAL_JAW:
-		grip_SetJaw(act == MANUAL_ACT_INC);	//加=夹紧，减=张开
+	{
+		//四档循环：0 / 45 / 90 / 180°，DEC 降档、INC 升档，两端回绕
+		uint8_t idx = aux_JawPosOf(servo_GetAngle(GRIP_JAW_CH));
+
+		idx = (act == MANUAL_ACT_INC) ? (uint8_t)((idx + 1u) % GRIP_JAW_POS_NUM)
+									  : (uint8_t)((idx + GRIP_JAW_POS_NUM - 1u) % GRIP_JAW_POS_NUM);
+		(void)servo_SetAngle(GRIP_JAW_CH, s_jawDeg[idx]);
 		break;
+	}
 
 	case MANUAL_ROT:
 	{
-		//三档逐级切换：0° ↔ 90° ↔ 180°，到端点只回中间档
+		//三档逐级切换：45° ↔ 135° ↔ 225°，到端点只回中间档
 		float now = grip.rotNow;
 		float tgt;
 
@@ -316,13 +359,13 @@ void aux_ManualStep(void)
 		{
 			if (now < GRIP_ROT_SAFE_DEG - GRIP_ROT_TOL_DEG)			tgt = GRIP_ROT_SAFE_DEG;
 			else if (now < GRIP_ROT_PLACE_DEG - GRIP_ROT_TOL_DEG)	tgt = GRIP_ROT_PLACE_DEG;
-			else													tgt = GRIP_ROT_SAFE_DEG;	//180 → 90
+			else													tgt = GRIP_ROT_SAFE_DEG;	//225 → 135
 		}
 		else
 		{
 			if (now > GRIP_ROT_SAFE_DEG + GRIP_ROT_TOL_DEG)			tgt = GRIP_ROT_SAFE_DEG;
 			else if (now > GRIP_ROT_PICK_DEG + GRIP_ROT_TOL_DEG)	tgt = GRIP_ROT_PICK_DEG;
-			else													tgt = GRIP_ROT_SAFE_DEG;	//0 → 90
+			else													tgt = GRIP_ROT_SAFE_DEG;	//45 → 135
 		}
 
 		grip_RotTo(tgt);

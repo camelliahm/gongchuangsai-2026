@@ -52,7 +52,10 @@ const InputSlot_t *input_GetSlot(InputCh_t ch);
 #define KEY_ACTIVE_LOW		(1u)					//1 = 按下为低（内部上拉）；0 = 按下为高（内部下拉）
 #define KEY_PUPD			(KEY_ACTIVE_LOW ? GPIO_PuPd_UP : GPIO_PuPd_DOWN)	//随有效电平联动，勿单独改
 #define KEY_DEBOUNCE_CNT	(4u)					//消抖：连续同电平的扫描次数（控制环 5 ms → 20 ms）
-#define KEY_START_DELAY_MS	(3000u)					//按下到自启动的延时(ms)
+#define KEY_START_MODE_E1	(0u)					//自启动键模式：E1（按住 KEY_START_DELAY_MS 才投启动，等待期间保持 IDLE 失能）
+#define KEY_START_MODE_WIN	(1u)					//自启动键模式：Windows（短按松手投启动，长按满 KEY_LONG_PRESS_MS 立即投）
+#define KEY_START_MODE		(KEY_START_MODE_E1)		//当前采用的自启动键模式
+#define KEY_START_DELAY_MS	(3000u)					//E1 模式下按下到自启动的延时(ms)
 
 /*---- 手动调参摁键（PE3~PE5，丝印 MODE/DEC/INC，与 PE2 同端口，低有效）----*/
 #define KEY_MANUAL_PORT		GPIOE					//手动键所在端口（与自启动键同端口）

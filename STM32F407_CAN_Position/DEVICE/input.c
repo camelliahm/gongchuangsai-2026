@@ -161,7 +161,9 @@ static struct {
 static struct {
 	uint8_t  stable;		//消抖后的稳定电平：1 = 按下
 	uint8_t  cnt;			//与 stable 相反的电平已持续的扫描次数
-	uint8_t  wait;			//1 = 倒计时中，到点投启动事件
+	uint8_t  wait;			//E1 模式：1 = 倒计时中，到点投启动事件
+	uint8_t  holding;		//WIN 模式：1 = 按住中，pressTick 有效
+	uint8_t  longFired;		//WIN 模式：1 = 本次按住已按长按触发，松手前不再重复
 	uint32_t pressTick;		//按下被确认的时刻
 } s_startKey;
 
@@ -225,15 +227,17 @@ static uint8_t input_KeyScan(uint8_t *stable, uint8_t *cnt, GPIO_TypeDef *port, 
 }
 
 /**
- * @brief  自启动键扫描：消抖 → 按下即起倒计时 → 到点投 EV_ENABLE + EV_START
- * @note   按下即锁存，中途松手不取消；上电以当前电平为基准，故"上电就被压住"不触发。
- *         手动模式下不扫描自启动键，避免误触发跑图
+ * @brief  自启动键扫描，按 KEY_START_MODE 二选一：
+ *         E1 模式 = 消抖 → 按下即起倒计时 → 到点投 EV_ENABLE + EV_START；
+ *         WIN 模式 = 短按（松手时未满 KEY_LONG_PRESS_MS）进 READY，长按满即直达 RUNNING
+ * @note   E1：按下即锁存，中途松手不取消；上电以当前电平为基准，故"上电就被压住"不触发。
+ *         WIN：长按触发后锁存到松手；短按松手时才判状态。
+ *         两种模式都只在 IDLE / READY 受理，手动模式下不扫描自启动键，避免误触发跑图
  * @author camelliahm
  */
 static void input_StartKeyStep(void)
 {
 	uint8_t down;
-	uint8_t edge;
 
 	if (s_manual.active != 0u)
 	{
@@ -250,14 +254,42 @@ static void input_StartKeyStep(void)
 		{
 			s_startKey.stable = down;
 			s_startKey.cnt    = 0u;
-			edge = (down != 0u) ? 1u : 0u;
 
-			if ((edge != 0u) &&
+#if (KEY_START_MODE == KEY_START_MODE_E1)
+			if ((down != 0u) &&
 				((chassis.state == CHS_IDLE) || (chassis.state == CHS_READY)))
 			{
 				s_startKey.wait      = 1u;
 				s_startKey.pressTick = xTaskGetTickCount();
 			}
+#else
+			if (down != 0u)
+			{
+				//按下：只在 IDLE / READY 起算，记录时刻并清长按锁存
+				if ((chassis.state == CHS_IDLE) || (chassis.state == CHS_READY))
+				{
+					s_startKey.holding   = 1u;
+					s_startKey.longFired = 0u;
+					s_startKey.pressTick = xTaskGetTickCount();
+				}
+			}
+			else
+			{
+				//松手：未触发长按才算短按；状态可能已被后门改动，此处再判一次
+				if ((s_startKey.holding != 0u) && (s_startKey.longFired == 0u))
+				{
+					if (chassis.state == CHS_IDLE)
+					{
+						contract_PostEvent(EV_ENABLE, 0);
+					}
+					else if (chassis.state == CHS_READY)
+					{
+						contract_PostEvent(EV_START, 0);
+					}
+				}
+				s_startKey.holding = 0u;
+			}
+#endif
 		}
 	}
 	else
@@ -265,6 +297,7 @@ static void input_StartKeyStep(void)
 		s_startKey.cnt = 0u;
 	}
 
+#if (KEY_START_MODE == KEY_START_MODE_E1)
 	if ((s_startKey.wait != 0u) &&
 		((xTaskGetTickCount() - s_startKey.pressTick) >= pdMS_TO_TICKS(KEY_START_DELAY_MS)))
 	{
@@ -281,6 +314,24 @@ static void input_StartKeyStep(void)
 			contract_PostEvent(EV_START, 0);
 		}
 	}
+#else
+	//按住满长按时长即触发，不等松手；longFired 保证一次按住只触发一次
+	if ((s_startKey.holding != 0u) && (s_startKey.longFired == 0u) &&
+		((xTaskGetTickCount() - s_startKey.pressTick) >= pdMS_TO_TICKS(KEY_LONG_PRESS_MS)))
+	{
+		s_startKey.longFired = 1u;
+
+		if (chassis.state == CHS_IDLE)
+		{
+			contract_PostEvent(EV_ENABLE, 0);
+			contract_PostEvent(EV_START, 0);
+		}
+		else if (chassis.state == CHS_READY)
+		{
+			contract_PostEvent(EV_START, 0);
+		}
+	}
+#endif
 }
 
 /**
@@ -496,6 +547,8 @@ void input_Init(void)
 	s_startKey.stable    = input_PinDown(KEY_PORT, KEY_PIN);
 	s_startKey.cnt       = 0u;
 	s_startKey.wait      = 0u;
+	s_startKey.holding   = 0u;
+	s_startKey.longFired = 0u;
 	s_startKey.pressTick = 0u;
 
 	s_manualKey[0].stable = input_PinDown(KEY_MANUAL_PORT, KEY_MODE_PIN);

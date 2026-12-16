@@ -14,21 +14,33 @@
 
 /*---- 麦轮运动学参数：⚠ 以下数值均为占位，必须按实车实测后修正 ----*/
 //WHEEL_DIAMETER 轮径 / GEAR_RATIO 减速比 / WHEEL_BASE 轴距 / TRACK_WIDTH 轮距 / LX·LY 轮心到车体中心
-#define CHASSIS_WHEEL_DIAMETER_MM	(60.0f)	//麦轮直径(mm)：⚠ 占位值
+#define CHASSIS_WHEEL_DIAMETER_MM	(75.0f)	//麦轮直径(mm)：⚠ 占位值
 #define CHASSIS_GEAR_RATIO			(1.0f)		//电机到车轮的减速比：⚠ 占位值
-#define CHASSIS_WHEEL_BASE_MM		(200.0f)	//轴距：前后轮中心距(mm)：⚠ 占位值
-#define CHASSIS_TRACK_WIDTH_MM		(200.0f)	//轮距：左右轮中心距(mm)：⚠ 占位值
-#define CHASSIS_LX_MM				(100.0f)	//轴距/2
-#define CHASSIS_LY_MM				(100.0f)	//轮距/2
+#define CHASSIS_WHEEL_BASE_MM		(210.0f)	//轴距：前后轮中心距(mm)：⚠ 占位值
+#define CHASSIS_TRACK_WIDTH_MM		(210.0f)	//轮距：左右轮中心距(mm)：⚠ 占位值
+#define CHASSIS_LX_MM				(105.0f)	//轴距/2
+#define CHASSIS_LY_MM				(105.0f)	//轮距/2
+
+/*---- 轮子方向符号：实车单轮点动确认后填，装反的轮子填 -1 ----*/
+//只改 MCU 侧的下发与反馈符号，不动驱动器参数；全 +1 表示按正常装配处理
+#define CHASSIS_WHEEL_SIGN_FL	(1.0f)	//左前(0x01)：+1 正向 / -1 反向
+#define CHASSIS_WHEEL_SIGN_FR	(-1.0f)	//右前(0x02)：+1 正向 / -1 反向
+#define CHASSIS_WHEEL_SIGN_RL	(1.0f)	//左后(0x03)：+1 正向 / -1 反向
+#define CHASSIS_WHEEL_SIGN_RR	(-1.0f)	//右后(0x04)：+1 正向 / -1 反向
 
 /*---- 速度指令下发参数 ----*/
-#define CHASSIS_DRIVE_ACC_DEFAULT	(20u)	//速度模式加速度(0-255，0=直接启动)
+#define CHASSIS_DRIVE_ACC_DEFAULT	(200u)	//速度模式加速度(0-255)：0=无加减速曲线直接切速(刹不住)，非0越大越陡；加减速共用该档
+#define CHASSIS_SOFTSTART_MS		(100u)	//启动错时窗口(ms)：进入 RUNNING 后先逐轮放行，避免四轮同时起步拉垮电源
 #define CHASSIS_DRIVE_VEL_MAX_RPM	(500u)	//单轮速度上限(RPM)，防止指令打爆电机
+#define CHASSIS_ODOM_SLIP_RATIO		(1.15f)	//里程计打滑剔除：某轮|转速|超过其余三轮平均的此倍数即按平均值折算（1.30 判得太晚，收到 1.15）
+#define CHASSIS_ODOM_SLIP_MIN_RPM	(5.0f)	//打滑剔除去重门限(RPM)：其余三轮平均低于此值不判滑，避免静止噪声
+#define CHASSIS_ODOM_SLIP_TURN	(0.03f)	//轮速/陀螺打滑判据门限(度/拍)：|dyaw| 超过它才比较（约 6°/s）
+#define CHASSIS_ODOM_SLIP_MIN	(0.3f)	//打滑时里程按此比例保底，不压到 0
+#define CHASSIS_ZUPT_RPM		(3.0f)	//静止冻结：四轮实测转速都低于此值才算静止
+#define CHASSIS_ZUPT_CNT		(40u)	//静止冻结持续拍数：40×5 ms = 200 ms
 
-/*---- IMU yaw 融合参数 ----*/
-//里程计 yaw 长期不漂但受打滑影响、响应慢；陀螺仪 yaw 短期准、响应快但会漂。
-//互补融合：IMU 提供角速度增量(短期)，里程计周期性拉回漂移(长期)。
-#define CHASSIS_YAW_FUSION_GAMMA	(0.03f)	//融合增益：越大越信里程计(越稳/越慢)，越小越信陀螺仪(越跟手/易漂)
+/*---- IMU yaw 参数 ----*/
+//航向由陀螺仪角速度积分得到，不掺轮速差：轮速差是姿态环的输出
 #define IMU_YAW_SIGN				(1.0f)	//陀螺仪 yaw 角速度符号：⚠ 依 BMI088 安装朝向实测后定(±1)
 
 /*---- 单台电机的反馈状态 ----*/
@@ -47,6 +59,7 @@ typedef struct {
 	float	 odomY;				//里程计累计位移(mm)
 	float	 odomYaw;			//偏航角(度)，归一化到 [-180,180]：仅供内部 sin/cos 近似与显示
 	float	 odomYawCont;		//偏航角(度)，连续累加不归一化：航向误差一律读它
+	float	 yawFix;			//姿态环输出(0.1度/s)，仅诊断显示：非 0 说明修正在起作用
 	int16_t	 wheelTarget[CHASSIS_MOTOR_NUM];	//四轮目标转速(RPM，带符号)
 } ChassisDrive_t;
 
@@ -59,6 +72,9 @@ extern __IO ChassisMotor_t chassisMotor[CHASSIS_MOTOR_NUM];
 /*---- 初始化 ----*/
 //里程计清零、姿态环 PID 初始化、电机槽位复位；在 contract_Init() 中调用
 void chassis_DriveInit(void);
+
+//里程计与航向清零：进入 RUNNING 时调用，让每次起步基准等价于刚复位
+void chassis_ResetOdom(void);
 
 /*---- 四台电机的动作与上报 ----*/
 //向四台驱动器广播无参数动作：0=断使能 1=使能 2=立即停止
@@ -81,7 +97,7 @@ void chassis_ClearOnline(void);
 //解析四轮反馈帧，idx = 0~3
 void chassis_HandleFeedback(uint8_t idx, const CAN_Frame_t *f);
 
-//四轮掉线看门狗（跳变沿投 EV_FAULT）
+//四轮掉线看门狗（READY 只刷新在线标志；RUNNING/BRAKING 跳变沿投 EV_FAULT）
 void chassis_DriveWatchdog(void);
 
 //停稳判断：BRAKING 下四轮都静止 → 投 EV_ARRIVED

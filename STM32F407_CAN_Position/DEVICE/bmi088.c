@@ -1,8 +1,8 @@
 #include "bmi088.h"
 #include <stddef.h>
 
-/* BMI088 软 SPI 驱动：SCK=PA5、MOSI=PA7、MISO=PA6（SDO1/SDO2 共用）、CSB1=PB0（ACC）、CSB2=PB1（GYR）。
- * 加速度计与陀螺仪靠 CS 分时选通，共用一根 MISO。 */
+/* BMI088 硬件 SPI1 驱动：SCK=PA5、MISO=PA6、MOSI=PA7（AF5，SDO1/SDO2 共用）、CSB1=PB0（ACC）、CSB2=PB1（GYR）。
+ * 加速度计与陀螺仪靠 CS 分时选通，共用一根 MISO；初始化阶段先用 GPIO 位操作把芯片从 I2C 切到 SPI。 */
 
 static uint8_t s_accId;		//开机自检读到的加速度计 ID（正常 0x1E）
 static uint8_t s_gyrId;		//开机自检读到的陀螺仪 ID（正常 0x0F）
@@ -25,7 +25,7 @@ static void cs_gyr(uint8_t en)
 	else    { GPIO_SetBits(BMI088_CSB2_PORT, BMI088_CSB2_PIN); }
 }
 
-/*---- 软件 SPI 位收发（模式 0：空闲 SCK 低，上升沿采样）----*/
+/*---- 初始化用：软件 SPI 位操作（切接口模式时 SPI1 尚未使能）----*/
 static void sck_h(void) { GPIO_SetBits(BMI088_SCK_PORT, BMI088_SCK_PIN); }
 static void sck_l(void) { GPIO_ResetBits(BMI088_SCK_PORT, BMI088_SCK_PIN); }
 static void mosi(uint8_t b) { (b) ? GPIO_SetBits(BMI088_SDI_PORT, BMI088_SDI_PIN) : GPIO_ResetBits(BMI088_SDI_PORT, BMI088_SDI_PIN); }
@@ -54,6 +54,72 @@ static uint8_t spi_read_byte(void)
 		sck_l();
 	}
 	return r;
+}
+
+/*---- 硬件 SPI1 收发（模式 3：空闲 SCK 高，第二个边沿采样）----*/
+
+/**
+ * @brief  SPI1 初始化：PA5/PA6/PA7 切 AF5，主机、8 位、软件 NSS
+ * @note   APB2 84 MHz 分频 16 → 5.25 MHz（BMI088 上限 10 MHz）；
+ *         mode 3 让 CS 抬起时 SCK 仍为高，避免芯片按边沿判回 I2C
+ * @author camelliahm
+ */
+static void spi1_HwInit(void)
+{
+	GPIO_InitTypeDef g;
+	SPI_InitTypeDef s;
+
+	RCC_APB2PeriphClockCmd(RCC_APB2Periph_SPI1, ENABLE);
+
+	GPIO_PinAFConfig(BMI088_SCK_PORT, GPIO_PinSource5, GPIO_AF_SPI1);	//SCK
+	GPIO_PinAFConfig(BMI088_SDO_PORT, GPIO_PinSource6, GPIO_AF_SPI1);	//MISO
+	GPIO_PinAFConfig(BMI088_SDI_PORT, GPIO_PinSource7, GPIO_AF_SPI1);	//MOSI
+
+	g.GPIO_Pin   = BMI088_SCK_PIN | BMI088_SDO_PIN | BMI088_SDI_PIN;
+	g.GPIO_Mode  = GPIO_Mode_AF;
+	g.GPIO_OType = GPIO_OType_PP;
+	g.GPIO_PuPd  = GPIO_PuPd_UP;		//MISO 靠上拉保持空闲高
+	g.GPIO_Speed = GPIO_Speed_50MHz;
+	GPIO_Init(GPIOA, &g);
+
+	SPI_I2S_DeInit(SPI1);
+	s.SPI_Direction         = SPI_Direction_2Lines_FullDuplex;
+	s.SPI_Mode              = SPI_Mode_Master;
+	s.SPI_DataSize          = SPI_DataSize_8b;
+	s.SPI_CPOL              = SPI_CPOL_High;
+	s.SPI_CPHA              = SPI_CPHA_2Edge;
+	s.SPI_NSS               = SPI_NSS_Soft;
+	s.SPI_BaudRatePrescaler = SPI_BaudRatePrescaler_16;
+	s.SPI_FirstBit          = SPI_FirstBit_MSB;
+	s.SPI_CRCPolynomial     = 7;
+	SPI_Init(SPI1, &s);
+
+	SPI_Cmd(SPI1, ENABLE);
+}
+
+/**
+ * @brief  全双工收发一个字节
+ * @param  out 待发送字节
+ * @retval 同一拍收到的字节（读时 out 传 0x00）
+ * @author camelliahm
+ */
+static uint8_t spi_xfer(uint8_t out)
+{
+	while (SPI_I2S_GetFlagStatus(SPI1, SPI_I2S_FLAG_TXE) == RESET) { }
+	SPI_I2S_SendData(SPI1, out);
+	while (SPI_I2S_GetFlagStatus(SPI1, SPI_I2S_FLAG_RXNE) == RESET) { }
+
+	return (uint8_t)SPI_I2S_ReceiveData(SPI1);
+}
+
+/**
+ * @brief  等末字节移完再抬 CS
+ * @note   读 RXNE 只说明末位已采样，BSY 未清就抬 CS 会截断尾位
+ * @author camelliahm
+ */
+static void spi_wait_idle(void)
+{
+	while (SPI_I2S_GetFlagStatus(SPI1, SPI_I2S_FLAG_BSY) != RESET) { }
 }
 
 /**
@@ -216,7 +282,7 @@ static uint8_t i2c_Probe(uint8_t addr7)
 
 /**
  * @brief  按 I2C 扫描 0x18/0x19/0x68/0x69，结果写入 bmi088I2cMask
- * @note   仅用于诊断；扫完把 PA5/PA7 恢复成 SPI 的推挽输出
+ * @note   仅用于诊断；扫完把 PA5/PA7 恢复成推挽输出，稍后由 spi1_HwInit 切成 AF5
  * @author camelliahm
  */
 static void bmi088_I2cScan(void)
@@ -249,18 +315,31 @@ static uint8_t acc_read_reg(uint8_t reg)
 {
 	uint8_t v;
 	cs_acc(1);
-	spi_write_byte(reg | 0x80u);		//读：最高位置 1
-	(void)spi_read_byte();				//加速度计：地址后首字节无效，多读一个哑字节
-	v = spi_read_byte();
+	(void)spi_xfer(reg | 0x80u);		//读：最高位置 1
+	(void)spi_xfer(0x00u);				//加速度计：地址后首字节无效，多读一个哑字节
+	v = spi_xfer(0x00u);
+	spi_wait_idle();
 	cs_acc(0);
 	return v;
+}
+
+/**
+ * @brief  读加速度计任意寄存器（诊断用）
+ * @param  reg 寄存器地址
+ * @retval 寄存器值
+ * @author camelliahm
+ */
+uint8_t bmi088_AccRegRead(uint8_t reg)
+{
+	return acc_read_reg(reg);
 }
 
 static void acc_write_reg(uint8_t reg, uint8_t val)
 {
 	cs_acc(1);
-	spi_write_byte(reg & 0x7Fu);		//写：最高位清 0
-	spi_write_byte(val);
+	(void)spi_xfer(reg & 0x7Fu);		//写：最高位清 0
+	(void)spi_xfer(val);
+	spi_wait_idle();
 	cs_acc(0);
 }
 
@@ -268,8 +347,9 @@ static uint8_t gyr_read_reg(uint8_t reg)
 {
 	uint8_t v;
 	cs_gyr(1);
-	spi_write_byte(reg | 0x80u);
-	v = spi_read_byte();				//陀螺仪：无哑字节，地址后直接返回
+	(void)spi_xfer(reg | 0x80u);
+	v = spi_xfer(0x00u);				//陀螺仪：无哑字节，地址后直接返回
+	spi_wait_idle();
 	cs_gyr(0);
 	return v;
 }
@@ -277,8 +357,9 @@ static uint8_t gyr_read_reg(uint8_t reg)
 static void gyr_write_reg(uint8_t reg, uint8_t val)
 {
 	cs_gyr(1);
-	spi_write_byte(reg & 0x7Fu);
-	spi_write_byte(val);
+	(void)spi_xfer(reg & 0x7Fu);
+	(void)spi_xfer(val);
+	spi_wait_idle();
 	cs_gyr(0);
 }
 
@@ -348,7 +429,8 @@ bool bmi088_Init(void)
 	(void)spi_read_byte();
 	sck_h();
 	cs_gyr(0);
-	sck_l();
+
+	spi1_HwInit();		//切硬件 SPI1：此刻 SCK 仍为高，AF 接管后空闲态即高
 
 	bmi088_DelayNop(20000u);
 
@@ -381,14 +463,19 @@ bool bmi088_Init(void)
 	gyr_write_reg(0x10u, 0x02u);
 	gyr_write_reg(0x11u, 0x00u);
 
-	//加速度计：在线才配置（不在线时写寄存器无意义）
+	//加速度计：在线才配置（顺序按 Bosch/Linux 驱动：先 0x7D 使能，再 0x7C 退 suspend）
 	if (bmi088AccOk != 0u)
 	{
-		acc_write_reg(0x7Eu, 0xB6u);
-		bmi088_DelayNop(50000u);
-		acc_write_reg(0x41u, 0x00u);
-		acc_write_reg(0x40u, 0xA7u);
-		acc_write_reg(0x7Du, 0x04u);
+		(void)acc_read_reg(0x1Du);			//哑读 INT_STATUS：开 SPI 接口
+		acc_write_reg(0x7Eu, 0xB6u);		//软复位
+		bmi088_DelayNop(20000u);			//约 6 ms，满足 ≥1 ms
+		(void)acc_read_reg(0x1Du);			//复位后再哑读一次，重新开 SPI
+		acc_write_reg(0x7Du, 0x04u);		//使能加速度计 + 温度
+		bmi088_DelayNop(100000u);			//约 30 ms，满足 ≥5 ms
+		acc_write_reg(0x7Cu, 0x00u);		//退出 suspend
+		bmi088_DelayNop(20000u);			//≥1 ms
+		acc_write_reg(0x41u, 0x00u);		//量程 ±3g
+		acc_write_reg(0x40u, 0xA7u);		//ODR/OSR
 	}
 
 	//配置后再确认一次：陀螺仪必须仍在，加速度计按实际结果
@@ -431,8 +518,10 @@ void bmi088_ReadAccRaw(int16_t acc[3])
 	uint8_t i;
 
 	cs_acc(1);
-	spi_write_byte(0x12u | 0x80u);	//起始寄存器 0x12，读
-	for (i = 0u; i < 6u; i++) { buf[i] = spi_read_byte(); }
+	(void)spi_xfer(0x12u | 0x80u);	//起始寄存器 0x12，读
+	(void)spi_xfer(0x00u);			//加速度计：地址后首字节无效
+	for (i = 0u; i < 6u; i++) { buf[i] = spi_xfer(0x00u); }
+	spi_wait_idle();
 	cs_acc(0);
 
 	acc[0] = (int16_t)((uint16_t)buf[1] << 8 | buf[0]);
@@ -452,8 +541,9 @@ void bmi088_ReadGyrRaw(int16_t gyr[3])
 	uint8_t i;
 
 	cs_gyr(1);
-	spi_write_byte(0x02u | 0x80u);	//起始寄存器 0x02，读
-	for (i = 0u; i < 6u; i++) { buf[i] = spi_read_byte(); }
+	(void)spi_xfer(0x02u | 0x80u);	//起始寄存器 0x02，读
+	for (i = 0u; i < 6u; i++) { buf[i] = spi_xfer(0x00u); }
+	spi_wait_idle();
 	cs_gyr(0);
 
 	gyr[0] = (int16_t)((uint16_t)buf[1] << 8 | buf[0]);

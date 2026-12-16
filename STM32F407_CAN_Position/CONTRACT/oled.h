@@ -37,6 +37,9 @@ void oled_Refresh(void);
 void oled_ShowString(uint8_t line, uint8_t col, const char *str);
 void oled_ShowNum(uint8_t line, uint8_t col, int32_t num, uint8_t len);
 
+//写定点小数（intLen=3,decLen=1 → " 012.3"；符号固定占 1 列，超范围按上限截断）
+void oled_ShowFloat(uint8_t line, uint8_t col, float val, uint8_t intLen, uint8_t decLen);
+
 //组装整车状态页并刷新（读 chassis / chassisDrive / chassisMotor / lift）
 void oled_ShowStatus(void);
 

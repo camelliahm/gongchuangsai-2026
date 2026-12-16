@@ -128,6 +128,9 @@ static void contract_OnEnter(ChassisState_t s)
 	case CHS_RUNNING:
 		//纯执行层：目标速度由 LCB 经链路 NAV 帧写入，本侧不做任务编排
 		chassis.vx = 0; chassis.vy = 0; chassis.w = 0;
+		chassis_DriveBroadcast(1);		//再使能一次：READY 那批若丢帧，起步前补上
+		chassis_EnableFeedback();
+		chassis_ResetOdom();			//每轮起步清里程计与航向基准
 		break;
 
 	case CHS_BRAKING:
@@ -169,6 +172,22 @@ static void contract_Step(ChassisEvent_t ev, uint32_t param)
 	{
 		contract_OnEnter(CHS_ESTOP);
 		return;
+	}
+
+	/* READY 下的启动前置：四轮必须都已回帧确认在线。
+	 * READY 期间看门狗只观测不报故障，缺台时若放行 EV_START，RUNNING 里
+	 * 那台从头到尾没上线的电机构不成"在线→掉线"跳变，就永远不会报故障。
+	 * 因此缺台直接吃掉这次启动，车留在 READY —— 屏幕第 1 行的在线位图
+	 * 会指出是哪台没上来，接线后重新摁键即可。 */
+	if ((chassis.state == CHS_READY) && (ev == EV_START))
+	{
+		for (i = 0; i < CHASSIS_MOTOR_NUM; i++)
+		{
+			if (chassisMotor[i].online == 0u)
+			{
+				return;
+			}
+		}
 	}
 
 	for (i = 0; i < ARRAY_SIZE(s_transTable); i++)

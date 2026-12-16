@@ -12,9 +12,9 @@
 #define GRIP_ROT_CH			(0u)		//旋转轴舵机通道（TIM3 CH1 = PC6）
 #define GRIP_JAW_CH			(1u)		//夹子舵机通道（TIM3 CH2 = PC7）
 
-#define GRIP_ROT_PICK_DEG	(0.0f)		//旋转轴取料位(°)：朝原料区
-#define GRIP_ROT_PLACE_DEG	(180.0f)	//旋转轴落盘位(°)：朝车上物料盘
-#define GRIP_ROT_SAFE_DEG	(90.0f)		//旋转轴安全位(°)：两工位中间，急停 / 上电姿态
+#define GRIP_ROT_PICK_DEG	(45.0f)		//旋转轴取料位(°)：朝原料区，距下限留 45°
+#define GRIP_ROT_PLACE_DEG	(225.0f)	//旋转轴落盘位(°)：朝车上物料盘，距上限留 45°
+#define GRIP_ROT_SAFE_DEG	(135.0f)	//旋转轴安全位(°)：270° 中点，两工位中间，急停 / 上电姿态
 
 #define GRIP_ROT_SLEW_DEG	(1.0f)		//旋转轴单周期最大角度增量(°)：限速使动作柔和；180° 约 0.9 s  ⚠ 待实测
 #define GRIP_ROT_TOL_DEG	(2.0f)		//旋转轴到位判据(°)
@@ -35,8 +35,15 @@
 #define GRIP_TRAY_SLEW_DEG	(1.0f)		//物料盘单周期最大角度增量(°)：限速使动作柔和；180° 约 0.9 s  ⚠ 待实测
 #define GRIP_TRAY_TOL_DEG	(2.0f)		//物料盘到位判据(°)
 
-#define GRIP_JAW_OPEN_DEG	(10.0f)		//夹子张开角(°)  ⚠ 占位值，待实测
-#define GRIP_JAW_CLOSE_DEG	(80.0f)		//夹子夹紧角(°)  ⚠ 占位值，待实测
+#define GRIP_JAW_OPEN_DEG	(0.0f)		//夹子张开角(°)：0° = 开
+#define GRIP_JAW_CLOSE_DEG	(20.0f)		//夹子夹紧角(°)：20° = 关
+
+/*---- 手动调参四档：DEC/INC 逐档循环，用于现场核对角度与实际开合 ----*/
+#define GRIP_JAW_POS_NUM	(4u)		//手动档数
+#define GRIP_JAW_POS1_DEG	(GRIP_JAW_OPEN_DEG)	//第 1 档(°)：即张开角
+#define GRIP_JAW_POS2_DEG	(45.0f)		//第 2 档(°)
+#define GRIP_JAW_POS3_DEG	(90.0f)		//第 3 档(°)
+#define GRIP_JAW_POS4_DEG	(180.0f)	//第 4 档(°)：舵机量程上限
 #define GRIP_JAW_SETTLE_MS	(300u)		//夹子动作后的等待时长(ms)，等舵机走完
 
 #define GRIP_H_PICK_MM		(60.0f)		//抓取高度(mm)      ⚠ 占位值，待实测
@@ -125,11 +132,11 @@ void grip_Init(void);
 //周期任务：旋转轴 / 物料盘斜坡 + 装载 / 卸载序列推进（在 aux_Step() 中调用）
 void grip_Step(void);
 
-/* 安全姿态：旋转轴回 90° + 夹子张开 + 中止序列；IDLE / FAULT / ESTOP 由 contract_OnEnter() 调用；
+/* 安全姿态：旋转轴回 135° + 夹子张开 + 中止序列；IDLE / FAULT / ESTOP 由 contract_OnEnter() 调用；
  * 物料盘不在安全姿态内 —— 盘上可能已有物料，急停时转动会把它甩出去，故保持当前角不动 */
 void grip_Safe(void);
 
-/* 启动一轮装载（取料 → 转 180° 并同步把物料盘转到本轮槽位 → 落到物料盘 → 回安全位）；
+/* 启动一轮装载（取料 → 转 225° 并同步把物料盘转到本轮槽位 → 落到物料盘 → 回安全位）；
  * 返回 false = 前置条件不满足（状态不符 / 序列忙 / 升降轴未标零） */
 bool grip_LoadOnce(void);
 

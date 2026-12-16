@@ -1,12 +1,27 @@
 {
     "configurations": [
         {
-            "name": "Linux-GCC",
+            "name": "Linux-GCC-x64",
             "compileCommands": "${workspaceFolder}/build/compile_commands.json",
             "compilerPath": "/usr/bin/g++",
             "cStandard": "gnu99",
             "cppStandard": "c++17",
             "intelliSenseMode": "linux-gcc-x64",
+            "includePath": [
+                "${workspaceFolder}/include",
+                "${workspaceFolder}/CONTRACT",
+                "${workspaceFolder}/DEVICE",
+                "${workspaceFolder}/APP_LOG",
+                "${workspaceFolder}/BSP"
+            ]
+        },
+        {
+            "name": "Linux-GCC-arm64",
+            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+            "compilerPath": "/usr/bin/g++",
+            "cStandard": "gnu99",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "linux-gcc-arm64",
             "includePath": [
                 "${workspaceFolder}/include",
                 "${workspaceFolder}/CONTRACT",

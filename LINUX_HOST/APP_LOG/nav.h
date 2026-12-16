@@ -23,6 +23,8 @@ typedef enum {
 	NAV_SEG_STACKED,	//单次码垛卸载：动作同 NAV_SEG_UNLOAD，放置高度抬一个料高，value = 槽位(1~3)
 	NAV_SEG_RING_BASE,	//回入口基准位：沿机头方向退回 NAV_MAP_RING_DOCK_NUM 号位，value 忽略
 	NAV_SEG_HOP,		//去某节点：value = NAV_HOP(节点号, 到达方向)，怎么走由 nav_PathFind() 运行时算
+	NAV_SEG_TURN_ABS,	//绝对航向转向：value = 相对导航起始航向的绝对角(0.1 度)，取最近的等价角
+	NAV_SEG_NODEPATH,	//按 #N 下发的节点序列走：段内展开成"逐边转向 + 直行"，value 忽略
 } NavSegType_t;
 
 /*---- 路径跳转段（NAV_SEG_HOP）----*/
@@ -64,6 +66,9 @@ typedef enum {
 #endif
 #define NAV_TEST_CHASSIS	(1u)		//测试表号：底盘动作（前进 / 转向 / 横移 / 停留）
 #define NAV_TEST_PATH		(2u)		//测试表号：只走 HOP，验证找路与障碍记忆
+#define NAV_TEST_NODEPATH	(5u)		//测试表号：按 #N 下发的节点序列走
+
+#define NAV_NODE_PATH_MAX	(100u)		//#N 节点序列上限：绕行时同一节点会重复出现；100 段展开表约占 2.4 KB RAM
 
 /*---- 对准段（NAV_SEG_ALIGN）：⚠ 除窗口外全为占位值，待实测 ----*/
 #define NAV_ALIGN_TOL_MM		(10)		//对准到位窗口(mm)：前后 / 左右同时进入才算居中
@@ -176,7 +181,8 @@ void    nav_ClearObst(void);		//清障碍记忆与堵边位图
 
 /*---- 地图装订（调试通道换表用）----*/
 bool nav_LoadDefault(void);			//装订正式路线表
-bool nav_LoadTest(uint8_t plan);	//装订测试表：NAV_TEST_CHASSIS / NAV_TEST_PATH
+bool nav_LoadTest(uint8_t plan);	//装订测试表：NAV_TEST_CHASSIS / NAV_TEST_PATH / NAV_TEST_NODEPATH
+bool nav_NodePathSet(const char *digits, uint8_t n);	//装订 #N 节点序列（NULL/0 = 清空）；返回是否合法
 #endif
 
 #endif

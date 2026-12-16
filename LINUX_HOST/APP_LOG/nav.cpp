@@ -298,6 +298,14 @@ void nav_SegStart(void)
 	{
 		offset = (float)seg->value / 10.0f;		//0.1 度 → 度
 	}
+	else if (seg->type == NAV_SEG_TURN_ABS)
+	{
+		/* 绝对航向：目标 = 导航起始航向 + 段值，再取离当前航向最近的等价角。
+		 * 与相对转向的区别：相对转向的误差会逐段累积，绝对转向每次都以同一起点对齐 */
+		float desired = s_nav.yaw0 + (float)seg->value / 10.0f;
+
+		offset = nav_WrapDeg(desired - chassisDrive.odomYawCont);
+	}
 
 	s_nav.startX   = chassisDrive.odomX;
 	s_nav.startY   = chassisDrive.odomY;
@@ -421,6 +429,7 @@ uint8_t nav_SegStep(void)
 				>= tick_ToTicks((uint32_t)seg->value)) ? 1u : 0u;
 
 	case NAV_SEG_TURN:
+	case NAV_SEG_TURN_ABS:
 		chassis.vx = 0;
 		chassis.vy = 0;
 		chassis.w  = 0;
@@ -472,6 +481,9 @@ uint8_t nav_SegStep(void)
 
 	case NAV_SEG_HOP:
 		return nav_HopStep();
+
+	case NAV_SEG_NODEPATH:
+		return nav_NodePathStep();
 	}
 }
 
@@ -507,7 +519,7 @@ static void nav_Begin(void)
 
 	//起点固定为抽签启停区（图上的 S 节点）；世界 +X 与里程计航向的对位也在此确立
 	s_nav.curNode    = NAV_NODE_S;
-	s_nav.yaw0       = chassisDrive.odomYawCont;
+	s_nav.yaw0       = nav_WrapDeg(chassisDrive.odomYawCont + NAV_START_HEADING_DEG);	//起点车头朝地图 −X，故地图 +X 相对车头为 180°
 	s_nav.hopBlocked = 0u;
 	s_nav.hopLen     = 0u;
 	s_nav.hopBackMM  = 0;
@@ -600,7 +612,7 @@ bool nav_LoadDefault(void)
 
 /**
  * @brief  装订调试测试表
- * @param  plan NAV_TEST_CHASSIS 或 NAV_TEST_PATH
+ * @param  plan 测试表号 NAV_TEST_CHASSIS / PATH / NODEPATH
  * @retval true = 已装订；false = 未编译测试表或表号非法
  * @note   测试表由 NAV_TEST_PLAN 开关编译，默认 0 时一律返回 false
  * @author camelliahm
@@ -616,6 +628,11 @@ bool nav_LoadTest(uint8_t plan)
 	if (plan == (uint8_t)NAV_TEST_PATH)
 	{
 		return nav_Load(s_testPathMap, NAV_TEST_PATH_NUM);
+	}
+
+	if (plan == (uint8_t)NAV_TEST_NODEPATH)
+	{
+		return nav_Load(s_nodePathMap, NAV_NODE_PATH_MAP_NUM);
 	}
 #else
 	(void)plan;

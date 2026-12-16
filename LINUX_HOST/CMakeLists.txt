@@ -12,7 +12,7 @@
 #   cmake -S . -B build && cmake --build build
 #   ./build/linux_host
 # ---------------------------------------------------------------------------
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.18)
 project(LINUX_HOST LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 99)

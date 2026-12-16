@@ -3,9 +3,9 @@
 
 #include "stm32f4xx.h"
 
-//BMI088 六轴 IMU 驱动（软件 SPI 模拟时序）
+//BMI088 六轴 IMU 驱动（硬件 SPI1：PA5/PA6/PA7 走 AF5，两路片选仍是普通 GPIO）
 
-/*---- 软件 SPI 引脚----*/
+/*---- SPI1 引脚（片选低有效，靠 PB0/PB1 分时选通）----*/
 #define BMI088_SCK_PORT		GPIOA			//SCK 所在端口
 #define BMI088_SCK_PIN		GPIO_Pin_5		//SCK 引脚（PA5）
 #define BMI088_SDI_PORT		GPIOA			//MOSI 所在端口
@@ -31,6 +31,9 @@ bool bmi088_Init(void);
 
 //读加速度计原始值（int16[3]，单位 = 量程/32768 g）
 void bmi088_ReadAccRaw(int16_t acc[3]);
+
+//读加速度计任意寄存器（诊断用：查 0x7D 电源控制等）
+uint8_t bmi088_AccRegRead(uint8_t reg);
 
 //读陀螺仪原始值（int16[3]，单位 = 量程/32768 °/s）
 void bmi088_ReadGyrRaw(int16_t gyr[3]);
