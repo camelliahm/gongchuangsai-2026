@@ -1,0 +1,50 @@
+lidar_pose_bridge:
+  ros__parameters:
+    topic: /livox/lidar
+    udp_host: "127.0.0.1"
+    udp_port: 39001
+
+    # ---- 3D 外参（先跑 lidar_extrinsic_calib 的 ground / yaw / dual 标定后填这里）----
+    # 变换：P_veh = Rz(yaw)*Ry(pitch)*Rx(roll)*P_lidar + (dx, -dy, dz)
+    # 雷达系 x 前 / y 左 / z 上；车体系 x 前 / y 左 / z 上（原点 = 旋转中心地面投影）
+    extr_dx_mm: 0.0         # 雷达原点相对车体基准点：前向偏移 (mm)
+    extr_dy_mm: 0.0         # 右向偏移 (mm)
+    extr_dz_mm: 0.0         # 离地高度 (mm)
+    extr_roll_deg: 0.0      # 绕 x(前) 轴
+    extr_pitch_deg: 0.0     # 绕 y(左) 轴（主俯仰倾斜）
+    extr_yaw_deg: 0.0       # 水平安装偏角（绕 z 上轴）
+
+    # ---- 高度切片（车体系，原点为地面，单位 mm）----
+    z_min_mm: 100.0         # 地面以上高度下限：滤地面与低矮噪点
+    z_max_mm: 900.0         # 地面以上高度上限
+    range_min_mm: 150.0     # 距车体基准点最近有效距离 (mm)：滤车体自身
+    range_max_mm: 5000.0    # 最远有效距离 (mm)
+    max_points: 240         # 角向降采样后最多点数（360 度均分，每格留最近点）
+
+    # ---- 初始位姿（车体基准点；启停区 1 + 起点朝 -X：2250,2250,180；启停区 2 时 y 改 150）----
+    init_x_mm: 2250.0
+    init_y_mm: 2250.0
+    init_yaw_deg: 180.0
+
+    # ---- 先验栅格地图（PGM，<128 为占用；留空则退化为 scan-to-scan 相对跟踪）----
+    map_pgm: ""
+    map_res_mm: 25.0
+    map_origin_x_mm: 0.0    # 图像左下角像素中心的场地坐标 (mm)
+    map_origin_y_mm: 0.0
+
+    # ---- 相关匹配搜索 ----
+    search_xy_mm: 150.0
+    search_yaw_deg: 8.0
+    coarse_xy_step_mm: 50.0
+    coarse_yaw_step_deg: 2.0
+    fine_xy_step_mm: 10.0
+    fine_yaw_step_deg: 0.5
+    inlier_mm: 100.0
+    max_dist_mm: 500.0
+    min_points: 30
+    min_quality: 250
+
+    # ---- scan-to-scan 兜底（无先验图时）----
+    scan_to_scan_res_mm: 50.0
+    scan_to_scan_pad_mm: 300.0
+    scan_to_scan_max_extent_mm: 6000.0

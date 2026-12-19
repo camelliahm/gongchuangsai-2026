@@ -7,6 +7,7 @@
 #include "nav.h"
 #include "chassis_drive.h"
 #include "tick.h"
+#include "lidar.h"
 
 /* UART4 无线调试通道：文本 CSV 遥测 + '#' 开头命令
  * 遥测帧：$T,seq,t_ms,state,seg,type,x,y,yaw10,blocked,obst*cs\n
@@ -15,6 +16,7 @@
  *         #M0 底盘测试表 / #M1 找路测试表 / #M5 节点序列测试表 / #M9 正式表（仅 IDLE/READY 生效）
  *         #N<数字序列> 装订节点序列（PC 规划结果直接下发，如 #N0369；#N 无参 = 清空）
  *         #P 立即发一帧 / #B 清障碍记忆 / #X 减速停车 / #R5|10|20|50 改遥测频率
+ *         #L 立即回一帧雷达位姿（$L,fresh,age,x,y,yaw10,q,pts,seq）
  *         #A 切匿名协议帧 / #V 切回文本帧（上电默认文本） */
 
 /*---- 参数 ----------------------------------------*/
@@ -418,6 +420,37 @@ static void dbg_HandleLine(const char *line, uint8_t len)
 		dbg_SendFrame();
 		ok = 1u;
 		break;
+
+	case 'L':
+	{
+		LidarPose_t p;
+		char        b[DBG_LINE_MAX + 8u];
+		uint8_t     n = 0u;
+
+		(void)lidar_GetPose(&p);
+
+		n = dbg_PutStr(b, n, "$L,");
+		n = dbg_PutInt(b, n, (int32_t)p.fresh);
+		n = dbg_PutStr(b, n, ",");
+		n = dbg_PutInt(b, n, (int32_t)p.ageMs);
+		n = dbg_PutStr(b, n, ",");
+		n = dbg_PutInt(b, n, (int32_t)p.xMm);
+		n = dbg_PutStr(b, n, ",");
+		n = dbg_PutInt(b, n, (int32_t)p.yMm);
+		n = dbg_PutStr(b, n, ",");
+		n = dbg_PutInt(b, n, (int32_t)(p.yawDeg * 10.0f));
+		n = dbg_PutStr(b, n, ",");
+		n = dbg_PutInt(b, n, (int32_t)p.quality);
+		n = dbg_PutStr(b, n, ",");
+		n = dbg_PutInt(b, n, (int32_t)p.points);
+		n = dbg_PutStr(b, n, ",");
+		n = dbg_PutInt(b, n, (int32_t)p.seq);
+		b[n] = '\0';
+
+		dbg_SendLine(b);
+		ok = 1u;
+		break;
+	}
 
 	case 'A':
 		s_mode = 1u;		//切匿名 V8 帧（0xF1 XY + 0xF2 状态）

@@ -1,0 +1,34 @@
+lidar_extrinsic_calib:
+  ros__parameters:
+    topic: /livox/lidar
+
+    # 标定顺序：ground -> yaw -> dual，每步把结果填回本文件再跑下一步
+    # ground：求 extr_roll_deg / extr_pitch_deg / extr_dz_mm
+    # yaw   ：求 extr_yaw_deg（须先填好 roll / pitch / dz）
+    # dual  ：求 extr_dx_mm / extr_dy_mm（须先填好 yaw）
+    mode: ground
+    frames: 8
+
+    # 当前已知外参（逐步填）
+    extr_dx_mm: 0.0
+    extr_dy_mm: 0.0
+    extr_dz_mm: 0.0
+    extr_roll_deg: 0.0
+    extr_pitch_deg: 0.0
+    extr_yaw_deg: 0.0
+
+    # ---- ground 模式 ----
+    inlier_mm: 25.0
+    ground_range_min_mm: 400.0
+    ground_range_max_mm: 4000.0
+    ground_z_max_mm: 100.0        # 候选点雷达系 z 上限（地面在雷达下方）
+
+    # ---- yaw / dual 模式 ----
+    veh_heading_deg: 180.0        # yaw 模式：当前车头世界航向（朝 -X = 180）
+    heading_a_deg: 180.0          # dual 第一组航向
+    heading_b_deg: 270.0          # dual 第二组航向（原地逆时针 90° 后）
+    z_min_mm: 150.0               # 切片高度下限（地面以上，mm）
+    z_max_mm: 800.0
+    range_min_mm: 300.0
+    range_max_mm: 5000.0
+    max_points: 400               # 每帧角向降采样点数

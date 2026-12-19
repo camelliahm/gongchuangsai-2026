@@ -40,6 +40,7 @@ set(DEVICE_SOURCES
     DEVICE/vision.cpp
     DEVICE/input.cpp
     DEVICE/serial.cpp
+    DEVICE/lidar.cpp
 )
 
 set(APPLOG_SOURCES

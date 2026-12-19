@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>lidar_pose_bridge</name>
+  <version>0.2.0</version>
+  <description>Livox MID-360 3D 外参转换 + 2D 相关匹配绝对定位，UDP 回环把车体基准点位姿发给 LCB；含 3D 外参标定节点</description>
+  <maintainer email="camelliahm@users.noreply.github.com">camelliahm</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

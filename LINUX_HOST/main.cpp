@@ -4,6 +4,7 @@
 #include "nav.h"
 #include "link.h"
 #include "dbg_uart.h"
+#include "lidar.h"
 
 #include <thread>
 
@@ -35,6 +36,7 @@ static void ALL_Init(void)
 	nav_Init();			//导航状态与默认地图
 	link_Init();		//板间链路解析器
 	dbg_uart_Init();	//无线调试通道（DBG_UART=0 时为空宏）
+	lidar_Init();		//雷达位姿接收（UDP 回环，无桥接时不阻塞）
 	contract_Init();	//黑板与各模块镜像槽位
 }
 
